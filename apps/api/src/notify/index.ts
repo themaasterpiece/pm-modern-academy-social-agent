@@ -1,0 +1,78 @@
+import { prisma } from "../lib/db.js";
+import { logger } from "../lib/logger.js";
+import { emailConfigured, sendEmail } from "./email.js";
+
+export type NotifyEvent =
+  | "daily_summary" | "publish_failed" | "token_expiry" | "ai_failure" | "competitor_report"
+  | "weekly_report" | "enquiry_trends" | "monthly_strategy" | "approval_needed" | "system";
+
+export interface NotifyInput {
+  event: NotifyEvent;
+  severity?: "info" | "warning" | "critical";
+  title: string;
+  body: string;
+  data?: unknown;
+  /** Prevents the same alert being sent twice (e.g. one quota alert per provider per day). */
+  dedupeKey?: string;
+}
+
+/**
+ * Channel interface. Email is implemented; WhatsApp is a ready slot for an authorised provider
+ * (WhatsApp Cloud API / BSP) — register it here when credentials exist.
+ */
+export interface ChannelSender {
+  kind: string;
+  send(target: string, n: NotifyInput): Promise<void>;
+}
+
+const senders: Record<string, ChannelSender> = {
+  email: {
+    kind: "email",
+    async send(target, n) {
+      if (!emailConfigured() && process.env.NODE_ENV !== "test") throw new Error("SMTP not configured");
+      await sendEmail(target, `[PM Modern Academy Social] ${n.title}`, n.body);
+    },
+  },
+  whatsapp: {
+    kind: "whatsapp",
+    async send() {
+      throw new Error("WhatsApp channel not configured (needs an authorised WhatsApp Business API provider)");
+    },
+  },
+};
+
+export function registerChannel(sender: ChannelSender) {
+  senders[sender.kind] = sender;
+}
+
+export async function notify(n: NotifyInput): Promise<string | null> {
+  try {
+    if (n.dedupeKey) {
+      const exists = await prisma.notification.findUnique({ where: { dedupeKey: n.dedupeKey } });
+      if (exists) return null;
+    }
+    const row = await prisma.notification.create({
+      data: { event: n.event, severity: n.severity ?? "info", title: n.title, body: n.body, data: (n.data ?? undefined) as object | undefined, dedupeKey: n.dedupeKey },
+    });
+    const channels = await prisma.notificationChannel.findMany({ where: { enabled: true, kind: { not: "in_app" } } });
+    const delivered: { kind: string; target: string; status: string; error?: string }[] = [];
+    for (const ch of channels) {
+      if (ch.events.length && !ch.events.includes(n.event)) continue;
+      const sender = senders[ch.kind];
+      if (!sender) continue;
+      try {
+        await sender.send(ch.target, n);
+        delivered.push({ kind: ch.kind, target: ch.target, status: "sent" });
+      } catch (err) {
+        delivered.push({ kind: ch.kind, target: ch.target, status: "failed", error: (err as Error).message });
+      }
+    }
+    if (delivered.length) await prisma.notification.update({ where: { id: row.id }, data: { deliveredChannels: delivered } });
+    return row.id;
+  } catch (err) {
+    // Unique violation on dedupeKey under concurrency = already notified.
+    if ((err as { code?: string }).code === "P2002") return null;
+    logger.error({ err }, "notification failed");
+    return null;
+  }
+}

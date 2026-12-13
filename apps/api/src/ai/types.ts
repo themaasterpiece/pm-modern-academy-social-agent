@@ -18,6 +18,8 @@ export interface TextRequest<T = unknown> {
   /** Allow the provider to search the web (research). Only some providers support it. */
   webSearch?: boolean;
   effort?: "low" | "medium" | "high";
+  /** Deterministic fallback used by the offline "template" provider (no AI key needed). */
+  templateFallback?: () => T;
 }
 
 export interface TextResult<T = unknown> {
