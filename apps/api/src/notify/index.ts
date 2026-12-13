@@ -76,3 +76,17 @@ export async function notify(n: NotifyInput): Promise<string | null> {
     return null;
   }
 }
+
+/** Sends a test message through one channel and reports the result (used by the dashboard). */
+export async function sendTestTo(kind: string, target: string): Promise<{ ok: boolean; message: string }> {
+  const sender = senders[kind];
+  if (!sender) return { ok: false, message: `No sender for channel kind "${kind}"` };
+  try {
+    await sender.send(target, { event: "system", title: "Test notification", body: "This is a test from the PM Modern Academy social media agent. If you received it, notifications are working." });
+    return { ok: true, message: "Sent" };
+  } catch (err) {
+    return { ok: false, message: (err as Error).message };
+  }
+}
+
+export const NOTIFY_EVENTS: NotifyEvent[] = ["daily_summary", "publish_failed", "token_expiry", "ai_failure", "competitor_report", "weekly_report", "enquiry_trends", "monthly_strategy", "approval_needed", "system"];

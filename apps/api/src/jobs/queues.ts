@@ -1,0 +1,31 @@
+import { Queue } from "bullmq";
+import { createRedis } from "../lib/redis.js";
+
+export const QUEUE = { publish: "publish", generate: "generate", system: "system" } as const;
+
+let queues: Record<keyof typeof QUEUE, Queue> | null = null;
+
+export function getQueues() {
+  if (!queues) {
+    const connection = createRedis();
+    queues = {
+      publish: new Queue(QUEUE.publish, { connection, defaultJobOptions: { removeOnComplete: 1000, removeOnFail: 1000, attempts: 1 } }),
+      generate: new Queue(QUEUE.generate, { connection, defaultJobOptions: { removeOnComplete: 500, removeOnFail: 500, attempts: 3, backoff: { type: "exponential", delay: 60_000 } } }),
+      system: new Queue(QUEUE.system, { connection, defaultJobOptions: { removeOnComplete: 200, removeOnFail: 200, attempts: 1 } }),
+    };
+  }
+  return queues;
+}
+
+/** BullMQ jobId dedupes enqueue: the same publishing job + attempt can only be queued once. */
+export async function enqueuePublish(jobId: string, attempt: number) {
+  await getQueues().publish.add("publish", { jobId }, { jobId: `pub-${jobId}-${attempt}` });
+}
+
+export async function enqueueGenerate(postId: string, opts: { userId?: string; regenerate?: boolean } = {}) {
+  await getQueues().generate.add("generate", { postId, ...opts }, { jobId: `gen-${postId}-${Date.now()}` });
+}
+
+export async function enqueueSystem(task: string, data: Record<string, unknown> = {}) {
+  await getQueues().system.add(task, data, { jobId: `${task}-${Date.now()}` });
+}

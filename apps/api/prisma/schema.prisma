@@ -83,6 +83,7 @@ model SchoolProfile {
   city             String   @default("Gaya")
   state            String   @default("Bihar")
   pinCode          String   @default("823001")
+  fbLocationId     String? // Facebook Page/place id used for location tags
   latitude         Float?
   longitude        Float?
   phone            String?

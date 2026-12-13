@@ -32,6 +32,10 @@ export interface Settings {
   requireApprovalForAdmissions: boolean;
   storiesPerWeek: number;
   reelsPerWeek: number;
+  /** Shared secret for POST /api/public/enquiry (website / form webhooks). Null = webhook disabled. */
+  enquiryWebhookToken: string | null;
+  /** Default campaign link used in Facebook captions (school website / admission form). */
+  defaultLinkUrl: string | null;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -62,6 +66,8 @@ export const DEFAULT_SETTINGS: Settings = {
   requireApprovalForAdmissions: false,
   storiesPerWeek: 4,
   reelsPerWeek: 4,
+  enquiryWebhookToken: null,
+  defaultLinkUrl: null,
 };
 
 const KEY = "settings";

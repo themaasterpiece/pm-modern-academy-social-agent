@@ -51,6 +51,8 @@ const schema = z.object({
   WORKER_CONCURRENCY: z.coerce.number().default(2),
   DISPATCH_INTERVAL_SEC: z.coerce.number().default(30),
   DISABLE_REPEATABLE_JOBS: bool,
+  /** Optional: serve the built dashboard from this folder (single-container mode). Compose uses nginx instead. */
+  WEB_DIST: z.string().optional(),
 });
 
 export type Env = z.infer<typeof schema>;
