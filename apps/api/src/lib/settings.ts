@@ -1,0 +1,87 @@
+import { prisma } from "./db.js";
+
+export type OperatingMode = "autonomous" | "approval";
+
+export interface CategoryMix {
+  PARENT_EDUCATION: number;
+  SCHOOL_LIFE: number;
+  PARENT_TRUST: number;
+  ADMISSIONS: number;
+  LOCAL: number;
+  ACADEMIC: number;
+  ACHIEVEMENT: number;
+  BRAND: number;
+}
+
+export interface Settings {
+  publishingStopped: boolean;
+  publishingStoppedReason: string | null;
+  operatingMode: OperatingMode;
+  /** Base mix, percent. Spec: 25% education/parenting, 20% school life, 20% trust, 20% admissions, 15% engagement/local/seasonal. */
+  categoryMix: CategoryMix;
+  /** Extra weight given to admissions during admission season (multiplier). */
+  admissionSeasonBoost: number;
+  admissionSeasonMonths: number[]; // 1..12
+  autoAdjustMix: boolean;
+  generateAheadHours: number;
+  planAheadDays: number;
+  missedGraceMinutes: number;
+  maxPublishAttempts: number;
+  defaultLanguageMix: { en: number; hi: number; hinglish: number };
+  maxHashtags: { FACEBOOK: number; INSTAGRAM: number };
+  requireApprovalForAdmissions: boolean;
+  storiesPerWeek: number;
+  reelsPerWeek: number;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  publishingStopped: false,
+  publishingStoppedReason: null,
+  operatingMode: "approval",
+  // Groups from the brief: education+parenting 25 (PARENT_EDUCATION 15 + ACADEMIC 10), school life 20,
+  // trust 20 (PARENT_TRUST 15 + BRAND 5), admissions 20, engagement/local/seasonal 15 (LOCAL 10 + ACHIEVEMENT 5).
+  categoryMix: {
+    PARENT_EDUCATION: 15,
+    ACADEMIC: 10,
+    SCHOOL_LIFE: 20,
+    PARENT_TRUST: 15,
+    BRAND: 5,
+    ADMISSIONS: 20,
+    LOCAL: 10,
+    ACHIEVEMENT: 5,
+  },
+  admissionSeasonBoost: 1.5,
+  admissionSeasonMonths: [12, 1, 2, 3, 4],
+  autoAdjustMix: true,
+  generateAheadHours: 48,
+  planAheadDays: 14,
+  missedGraceMinutes: 180,
+  maxPublishAttempts: 6,
+  defaultLanguageMix: { en: 60, hinglish: 25, hi: 15 },
+  maxHashtags: { FACEBOOK: 3, INSTAGRAM: 8 },
+  requireApprovalForAdmissions: false,
+  storiesPerWeek: 4,
+  reelsPerWeek: 4,
+};
+
+const KEY = "settings";
+
+export async function getSettings(): Promise<Settings> {
+  const row = await prisma.systemSetting.findUnique({ where: { key: KEY } });
+  return { ...DEFAULT_SETTINGS, ...((row?.value as Partial<Settings>) ?? {}) };
+}
+
+export async function updateSettings(patch: Partial<Settings>, userId?: string): Promise<Settings> {
+  const current = await getSettings();
+  const next = { ...current, ...patch };
+  await prisma.systemSetting.upsert({
+    where: { key: KEY },
+    create: { key: KEY, value: next as object, updatedBy: userId },
+    update: { value: next as object, updatedBy: userId },
+  });
+  return next;
+}
+
+export async function isPublishingStopped(): Promise<boolean> {
+  return (await getSettings()).publishingStopped;
+}

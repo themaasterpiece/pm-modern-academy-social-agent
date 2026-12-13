@@ -1,0 +1,821 @@
+// PM Modern Academy — Social Media Agent
+// All DateTime columns are timestamptz and hold UTC. The UI renders Asia/Kolkata.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+  moduleFormat = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Users & access ─────────────────────────────
+
+enum Role {
+  OWNER
+  ADMIN
+  EDITOR
+  VIEWER
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         Role      @default(VIEWER)
+  active       Boolean   @default(true)
+  lastLoginAt  DateTime? @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @db.Timestamptz(3)
+
+  sessions      Session[]
+  auditLogs     AuditLog[]
+  versions      ContentVersion[]
+  notifications Notification[]
+}
+
+model Session {
+  id         String   @id // random 32-byte token hash
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  csrfToken  String
+  ip         String?
+  userAgent  String?
+  expiresAt  DateTime @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  lastSeenAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  actor      String // "user" | "system" | "ai"
+  action     String
+  entityType String?
+  entityId   String?
+  details    Json?
+  ip         String?
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+// ───────────────────────────── School & brand ─────────────────────────────
+
+model SchoolProfile {
+  id               String   @id @default("school")
+  name             String
+  shortName        String?
+  board            String   @default("CBSE")
+  affiliationNo    String?
+  schoolType       String?
+  address          String?
+  locality         String?
+  city             String   @default("Gaya")
+  state            String   @default("Bihar")
+  pinCode          String   @default("823001")
+  latitude         Float?
+  longitude        Float?
+  phone            String?
+  whatsapp         String?
+  email            String?
+  website          String?
+  classesOffered   String?
+  facilities       String[]
+  usps             String[]
+  vision           String?
+  mission          String?
+  principalName    String?
+  principalMessage String?
+  languages        String[] @default(["en", "hi", "hinglish"])
+  timezone         String   @default("Asia/Kolkata")
+  audienceNotes    String?
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
+}
+
+/// Facts the AI is allowed to state publicly (results, achievements, fees, testimonials...).
+model ApprovedFact {
+  id         String    @id @default(cuid())
+  category   String // result | achievement | facility | fee | testimonial | contact | other
+  title      String
+  statement  String
+  source     String?
+  approvedBy String?
+  validFrom  DateTime? @db.Timestamptz(3)
+  validUntil DateTime? @db.Timestamptz(3)
+  active     Boolean   @default(true)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+}
+
+model BrandKit {
+  id             String   @id @default("brand")
+  primaryColor   String   @default("#0B3D91")
+  secondaryColor String   @default("#F2A900")
+  accentColor    String   @default("#C8102E")
+  backgroundColor String  @default("#FFFFFF")
+  textColor      String   @default("#14213D")
+  headingFont    String   @default("Noto Sans")
+  bodyFont       String   @default("Noto Sans")
+  hindiFont      String   @default("Noto Sans Devanagari")
+  logoAssetId    String?
+  tagline        String?
+  voiceTone      String   @default("Warm, trustworthy, aspirational, never pushy. Speaks to parents as partners.")
+  doList         String[]
+  dontList       String[]
+  footerText     String?
+  emojiPolicy    String   @default("max 2 per caption")
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+}
+
+model BrandAsset {
+  id        String     @id @default(cuid())
+  kind      String // logo | logo_white | watermark | font | pattern | music
+  name      String
+  mediaId   String
+  media     MediaAsset @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now()) @db.Timestamptz(3)
+}
+
+// ───────────────────────────── Social accounts ─────────────────────────────
+
+enum Platform {
+  FACEBOOK
+  INSTAGRAM
+}
+
+enum ConnectionStatus {
+  NOT_CONNECTED
+  CONNECTED
+  EXPIRING
+  EXPIRED
+  PERMISSION_MISSING
+  ERROR
+}
+
+model SocialAccount {
+  id                 String           @id @default(cuid())
+  platform           Platform
+  externalId         String // FB page id / IG user id
+  name               String
+  username           String?
+  pictureUrl         String?
+  linkedPageId       String? // for IG: owning FB page id
+  status             ConnectionStatus @default(CONNECTED)
+  grantedScopes      String[]
+  missingScopes      String[]
+  lastHealthCheckAt  DateTime?        @db.Timestamptz(3)
+  lastHealthMessage  String?
+  followers          Int?
+  active             Boolean          @default(true)
+  createdAt          DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime         @updatedAt @db.Timestamptz(3)
+
+  tokens         OAuthToken[]
+  publishingJobs PublishingJob[]
+
+  @@unique([platform, externalId])
+}
+
+model OAuthToken {
+  id              String        @id @default(cuid())
+  socialAccountId String?
+  socialAccount   SocialAccount? @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  kind            String // user_long_lived | page
+  encryptedToken  String
+  expiresAt       DateTime?     @db.Timestamptz(3) // null = non-expiring page token
+  dataAccessExpiresAt DateTime? @db.Timestamptz(3)
+  scopes          String[]
+  fbUserId        String?
+  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@index([socialAccountId])
+}
+
+model OAuthState {
+  state     String   @id
+  userId    String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+}
+
+// ───────────────────────────── Content ─────────────────────────────
+
+enum ContentCategory {
+  ACADEMIC
+  SCHOOL_LIFE
+  PARENT_TRUST
+  ADMISSIONS
+  PARENT_EDUCATION
+  ACHIEVEMENT
+  LOCAL
+  BRAND
+}
+
+enum PostFormat {
+  IMAGE
+  CAROUSEL
+  REEL
+  STORY
+}
+
+enum PostStatus {
+  DRAFT
+  GENERATING
+  PENDING_APPROVAL
+  APPROVED
+  SCHEDULED
+  PUBLISHING
+  PUBLISHED
+  PARTIALLY_PUBLISHED
+  FAILED
+  REJECTED
+  CANCELLED
+}
+
+model ContentCalendar {
+  id        String         @id @default(cuid())
+  month     String         @unique // YYYY-MM (IST)
+  strategy  Json? // mix used, focus themes, rationale
+  summary   String?
+  createdAt DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime       @updatedAt @db.Timestamptz(3)
+  slots     CalendarSlot[]
+}
+
+model CalendarSlot {
+  id         String          @id @default(cuid())
+  calendarId String
+  calendar   ContentCalendar @relation(fields: [calendarId], references: [id], onDelete: Cascade)
+  slotAt     DateTime        @db.Timestamptz(3)
+  ruleId     String?
+  category   ContentCategory
+  format     PostFormat
+  platforms  Platform[]
+  theme      String?
+  occasion   String? // festival / event key
+  campaignId String?
+  postId     String?         @unique
+  post       ContentPost?    @relation(fields: [postId], references: [id], onDelete: SetNull)
+  createdAt  DateTime        @default(now()) @db.Timestamptz(3)
+
+  @@unique([slotAt, format])
+  @@index([slotAt])
+}
+
+model PostingRule {
+  id          String       @id @default(cuid())
+  name        String
+  enabled     Boolean      @default(true)
+  daysOfWeek  Int[] // 1=Mon … 7=Sun (ISO)
+  timeOfDay   String // "HH:mm" IST
+  formats     PostFormat[]
+  platforms   Platform[]
+  categories  ContentCategory[] // empty = use strategy mix
+  maxPerDay   Int          @default(1)
+  validFrom   DateTime?    @db.Timestamptz(3)
+  validUntil  DateTime?    @db.Timestamptz(3)
+  campaignId  String?
+  priority    Int          @default(0)
+  createdAt   DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @db.Timestamptz(3)
+}
+
+model ContentPost {
+  id              String          @id @default(cuid())
+  title           String
+  category        ContentCategory
+  format          PostFormat
+  platforms       Platform[]
+  status          PostStatus      @default(DRAFT)
+  language        String          @default("en") // en | hi | hinglish
+  brief           String?
+  hook            String?
+  captionFacebook String?
+  captionInstagram String?
+  hashtags        String[]
+  cta             String?
+  ctaLink         String?
+  overlayHeadline String?
+  overlaySubtext  String?
+  scheduledAt     DateTime?       @db.Timestamptz(3)
+  publishedAt     DateTime?       @db.Timestamptz(3)
+  campaignId      String?
+  campaign        Campaign?       @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  admissionCampaignId String?
+  admissionCampaign AdmissionCampaign? @relation(fields: [admissionCampaignId], references: [id], onDelete: SetNull)
+  occasion        String?
+  createdBy       String          @default("ai") // ai | user
+  autonomous      Boolean         @default(false)
+  safetyStatus    String          @default("unchecked") // unchecked | passed | flagged | blocked
+  safetyNotes     Json?
+  rejectionReason String?
+  contentHash     String? // normalised caption+media hash, used for duplicate detection
+  aiMeta          Json? // provider, model, prompt ids, cost
+  generationAttempts Int          @default(0)
+  version         Int             @default(1)
+  createdAt       DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(3)
+
+  slot           CalendarSlot?
+  versions       ContentVersion[]
+  media          PostMedia[]
+  publishingJobs PublishingJob[]
+  snapshots      AnalyticsSnapshot[]
+  trackedLinks   TrackedLink[]
+  enquiries      Enquiry[]
+
+  @@index([status, scheduledAt])
+  @@index([category])
+  @@index([contentHash])
+}
+
+model ContentVersion {
+  id        String      @id @default(cuid())
+  postId    String
+  post      ContentPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  version   Int
+  changedBy String? // user id
+  user      User?       @relation(fields: [changedBy], references: [id], onDelete: SetNull)
+  source    String // ai | user | system
+  reason    String?
+  snapshot  Json
+  createdAt DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@unique([postId, version])
+}
+
+model AiPrompt {
+  id          String   @id @default(cuid())
+  key         String // caption.v1, strategy.v1, ...
+  version     Int      @default(1)
+  description String?
+  template    String
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([key, version])
+}
+
+// ───────────────────────────── Media ─────────────────────────────
+
+enum MediaOrigin {
+  REAL_SCHOOL_PHOTO
+  AI_GENERATED
+  LICENSED_STOCK
+  RENDERED_CREATIVE
+  UPLOADED_OTHER
+}
+
+model MediaAsset {
+  id              String      @id @default(cuid())
+  origin          MediaOrigin
+  kind            String // image | video | audio | font
+  mimeType        String
+  storageKey      String      @unique // relative path under MEDIA_ROOT
+  publicToken     String      @unique // unguessable token used in public URLs
+  width           Int?
+  height          Int?
+  durationSec     Float?
+  bytes           Int
+  sha256          String
+  title           String?
+  description     String?
+  tags            String[]
+  // Child safety & licensing
+  containsIdentifiableStudents Boolean @default(false)
+  consentDocumented Boolean   @default(false)
+  consentReference  String?
+  licenseInfo     String?
+  aiProvider      String?
+  aiModel         String?
+  aiPrompt        String?
+  uploadedBy      String?
+  approvedForUse  Boolean     @default(true)
+  createdAt       DateTime    @default(now()) @db.Timestamptz(3)
+
+  brandAssets BrandAsset[]
+  postMedia   PostMedia[]
+
+  @@index([origin])
+  @@index([sha256])
+}
+
+model PostMedia {
+  id       String      @id @default(cuid())
+  postId   String
+  post     ContentPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  mediaId  String
+  media    MediaAsset  @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+  position Int         @default(0)
+  role     String      @default("final") // final | background | source | cover | voiceover
+
+  @@unique([postId, mediaId, role])
+  @@index([postId])
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+model GenerationJob {
+  id          String    @id @default(cuid())
+  type        String // post | image | video | caption | calendar | research | review
+  postId      String?
+  status      JobStatus @default(PENDING)
+  provider    String?
+  model       String?
+  input       Json?
+  output      Json?
+  error       String?
+  attempts    Int       @default(0)
+  costUsd     Float     @default(0)
+  startedAt   DateTime? @db.Timestamptz(3)
+  finishedAt  DateTime? @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([status, createdAt])
+  @@index([postId])
+}
+
+// ───────────────────────────── Publishing ─────────────────────────────
+
+enum PublishStatus {
+  SCHEDULED
+  QUEUED
+  RUNNING
+  RETRY_WAIT
+  SUCCEEDED
+  FAILED
+  MISSED
+  CANCELLED
+  HELD // held by STOP ALL or missing connection
+}
+
+model PublishingJob {
+  id              String        @id @default(cuid())
+  postId          String
+  post            ContentPost   @relation(fields: [postId], references: [id], onDelete: Cascade)
+  platform        Platform
+  format          PostFormat
+  socialAccountId String?
+  socialAccount   SocialAccount? @relation(fields: [socialAccountId], references: [id], onDelete: SetNull)
+  idempotencyKey  String        @unique
+  status          PublishStatus @default(SCHEDULED)
+  scheduledAt     DateTime      @db.Timestamptz(3)
+  runAt           DateTime      @db.Timestamptz(3)
+  attempts        Int           @default(0)
+  maxAttempts     Int           @default(6)
+  leaseUntil      DateTime?     @db.Timestamptz(3)
+  externalId      String? // published media/post id
+  containerId     String? // IG container id (reused on retry)
+  permalink       String?
+  lastError       String?
+  errorClass      String? // transient | permanent
+  publishedAt     DateTime?     @db.Timestamptz(3)
+  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
+
+  attemptsLog PublishingAttempt[]
+
+  @@unique([platform, externalId])
+  @@index([status, runAt])
+  @@index([postId])
+}
+
+model PublishingAttempt {
+  id         String        @id @default(cuid())
+  jobId      String
+  job        PublishingJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  attemptNo  Int
+  startedAt  DateTime      @default(now()) @db.Timestamptz(3)
+  finishedAt DateTime?     @db.Timestamptz(3)
+  outcome    String // success | transient_error | permanent_error | held | skipped_duplicate
+  httpStatus Int?
+  errorCode  String?
+  message    String?
+  request    Json?
+  response   Json?
+  durationMs Int?
+
+  @@unique([jobId, attemptNo])
+}
+
+// ───────────────────────────── Competitors ─────────────────────────────
+
+model Competitor {
+  id              String   @id @default(cuid())
+  name            String   @unique
+  locality        String?
+  address         String?
+  distanceKm      Float?
+  distanceNote    String?
+  website         String?
+  facebookUrl     String?
+  instagramUrl    String?
+  instagramUsername String?
+  cbseAffiliation String?
+  affiliationVerified Boolean @default(false)
+  classesOffered  String?
+  facilities      String[]
+  admissionCampaigns String?
+  contentThemes   String[]
+  postingFrequency String?
+  engagementNotes String?
+  followers       Int?
+  brandingStyle   String?
+  usps            String[]
+  strengths       String[]
+  weaknesses      String[]
+  opportunities   String[]
+  sources         Json? // [{url,title,accessedAt}]
+  dataQuality     String   @default("partial") // verified | partial | unverified
+  unavailable     String[] // fields explicitly unavailable
+  active          Boolean  @default(true)
+  lastResearchedAt DateTime? @db.Timestamptz(3)
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @db.Timestamptz(3)
+
+  observations CompetitorObservation[]
+}
+
+model CompetitorObservation {
+  id           String     @id @default(cuid())
+  competitorId String
+  competitor   Competitor @relation(fields: [competitorId], references: [id], onDelete: Cascade)
+  observedAt   DateTime   @default(now()) @db.Timestamptz(3)
+  kind         String // snapshot | campaign | messaging_change | metrics | note
+  summary      String
+  data         Json?
+  sourceUrl    String?
+  fingerprint  String? // hash of observed public content, for change detection
+
+  @@index([competitorId, observedAt])
+}
+
+// ───────────────────────────── Analytics ─────────────────────────────
+
+model AnalyticsSnapshot {
+  id            String    @id @default(cuid())
+  scope         String // post | account
+  period        String // daily | monthly | lifetime
+  periodStart   DateTime  @db.Date
+  platform      Platform
+  postId        String?
+  post          ContentPost? @relation(fields: [postId], references: [id], onDelete: SetNull)
+  externalId    String // post external id or account id
+  reach         Int?
+  impressions   Int?
+  views         Int?
+  likes         Int?
+  comments      Int?
+  shares        Int?
+  saves         Int?
+  profileVisits Int?
+  websiteClicks Int?
+  followers     Int?
+  followerDelta Int?
+  avgWatchTimeMs Int?
+  totalWatchTimeMs Int?
+  engagementRate Float?
+  raw           Json?
+  capturedAt    DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@unique([scope, period, periodStart, platform, externalId])
+  @@index([postId])
+}
+
+model StrategyInsight {
+  id          String   @id @default(cuid())
+  weekStart   DateTime @db.Date
+  kind        String // hooks | visuals | categories | times | ctas | reels | summary
+  findings    Json
+  recommendations Json?
+  applied     Boolean  @default(false)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([weekStart, kind])
+}
+
+model Hashtag {
+  id         String   @id @default(cuid())
+  tag        String   @unique // without '#'
+  group      String // brand | local | education | admissions | seasonal | parenting | event
+  categories ContentCategory[]
+  language   String   @default("en")
+  weight     Float    @default(1)
+  active     Boolean  @default(true)
+  usageCount Int      @default(0)
+  lastUsedAt DateTime? @db.Timestamptz(3)
+  avgEngagement Float?
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+}
+
+// ───────────────────────────── Campaigns & admissions ─────────────────────────────
+
+model Campaign {
+  id          String    @id @default(cuid())
+  name        String
+  kind        String // festival | event | awareness | admissions | custom
+  description String?
+  startsAt    DateTime  @db.Timestamptz(3)
+  endsAt      DateTime  @db.Timestamptz(3)
+  postsPerWeek Int      @default(3)
+  categories  ContentCategory[]
+  formats     PostFormat[]
+  active      Boolean   @default(true)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+
+  posts ContentPost[]
+}
+
+model AdmissionCampaign {
+  id               String   @id @default(cuid())
+  name             String
+  academicYear     String // 2027-28
+  segment          String // nursery | primary | middle | secondary | class11 | all
+  approved         Boolean  @default(false) // only approved campaigns can be advertised
+  approvedBy       String?
+  approvedAt       DateTime? @db.Timestamptz(3)
+  registrationOpens DateTime? @db.Timestamptz(3)
+  registrationCloses DateTime? @db.Timestamptz(3)
+  testDate         DateTime? @db.Timestamptz(3)
+  feeInfoApproved  String? // exact approved wording, or null = never mention fees
+  discountApproved String?
+  scholarshipApproved String?
+  ctaText          String?
+  ctaLink          String?
+  contactPhone     String?
+  postsPerWeek     Int      @default(3)
+  phases           Json? // awareness → announcement → visit → reminder → last call
+  active           Boolean  @default(true)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
+
+  classes AdmissionClass[]
+  posts   ContentPost[]
+}
+
+model AdmissionClass {
+  id          String            @id @default(cuid())
+  campaignId  String
+  campaign    AdmissionCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  className   String // Nursery, LKG, UKG, I … XI (Science) …
+  seatsStatus String            @default("open") // open | limited | closed — wording approved
+  ageCriteria String?
+  notes       String?
+
+  @@unique([campaignId, className])
+}
+
+model Enquiry {
+  id          String    @id @default(cuid())
+  receivedAt  DateTime  @default(now()) @db.Timestamptz(3)
+  source      String // whatsapp | phone | website | walk_in | facebook | instagram | other
+  channelRef  String?
+  parentName  String?
+  phoneMasked String? // last 4 digits only — no full personal data stored by default
+  classInterest String?
+  postId      String?
+  post        ContentPost? @relation(fields: [postId], references: [id], onDelete: SetNull)
+  trackedLinkCode String?
+  visitBooked Boolean   @default(false)
+  visitAt     DateTime? @db.Timestamptz(3)
+  converted   Boolean   @default(false)
+  convertedAt DateTime? @db.Timestamptz(3)
+  notes       String?
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([receivedAt])
+}
+
+model TrackedLink {
+  id        String      @id @default(cuid())
+  code      String      @unique
+  target    String
+  postId    String?
+  post      ContentPost? @relation(fields: [postId], references: [id], onDelete: SetNull)
+  platform  Platform?
+  clicks    Int         @default(0)
+  createdAt DateTime    @default(now()) @db.Timestamptz(3)
+
+  clickLog LinkClick[]
+}
+
+model LinkClick {
+  id        String      @id @default(cuid())
+  linkId    String
+  link      TrackedLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  at        DateTime    @default(now()) @db.Timestamptz(3)
+  referrer  String?
+  uaHash    String?
+
+  @@index([linkId, at])
+}
+
+// ───────────────────────────── Automation, notifications, settings ─────────────────────────────
+
+model AutomationRule {
+  id          String   @id @default(cuid())
+  key         String   @unique // e.g. daily_summary, token_check, weekly_review
+  name        String
+  description String?
+  enabled     Boolean  @default(true)
+  cron        String // cron in IST
+  config      Json?
+  lastRunAt   DateTime? @db.Timestamptz(3)
+  lastStatus  String?
+  lastMessage String?
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+}
+
+model NotificationChannel {
+  id        String   @id @default(cuid())
+  kind      String // email | whatsapp | in_app
+  target    String // email address / phone
+  events    String[] // daily_summary, publish_failed, token_expiry, ai_failure, competitor_report, weekly_report, enquiry_trends, monthly_strategy
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String?
+  user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  event     String
+  severity  String    @default("info") // info | warning | critical
+  title     String
+  body      String
+  data      Json?
+  readAt    DateTime? @db.Timestamptz(3)
+  deliveredChannels Json? // [{kind,target,status,error}]
+  dedupeKey String?   @unique
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([createdAt])
+}
+
+model AiProviderConfig {
+  id              String   @id @default(cuid())
+  capability      String // text | image | video | voice
+  provider        String // anthropic | gemini | cloudflare | openai_compat | pollinations | replicate | elevenlabs | google_tts | template | local_render | local_ffmpeg | silent
+  label           String
+  encryptedApiKey String?
+  extra           Json? // account id, base url, voice id...
+  model           String?
+  priority        Int      @default(0) // lower = tried first
+  enabled         Boolean  @default(true)
+  allowPaid       Boolean  @default(false)
+  isFree          Boolean  @default(true)
+  costPerUnitUsd  Float    @default(0) // per call (image/video/voice) or per 1M tokens blended (text)
+  dailyLimit      Int?
+  monthlyLimit    Int?
+  monthlyCostLimitUsd Float?
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @db.Timestamptz(3)
+
+  usage AiUsage[]
+
+  @@unique([capability, provider, label])
+}
+
+model AiUsage {
+  id         String           @id @default(cuid())
+  providerId String?
+  provider   AiProviderConfig? @relation(fields: [providerId], references: [id], onDelete: SetNull)
+  capability String
+  providerName String
+  model      String?
+  purpose    String?
+  units      Int              @default(1)
+  inputTokens  Int?
+  outputTokens Int?
+  costUsd    Float            @default(0)
+  success    Boolean          @default(true)
+  error      String?
+  createdAt  DateTime         @default(now()) @db.Timestamptz(3)
+
+  @@index([providerId, createdAt])
+  @@index([createdAt])
+}
+
+model SystemSetting {
+  key       String   @id
+  value     Json
+  updatedBy String?
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+}

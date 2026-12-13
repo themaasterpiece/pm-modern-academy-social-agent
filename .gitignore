@@ -1,0 +1,11 @@
+node_modules
+dist
+.env
+*.log
+storage/
+apps/api/storage/
+playwright-report
+test-results
+coverage
+.DS_Store
+apps/api/src/generated/
