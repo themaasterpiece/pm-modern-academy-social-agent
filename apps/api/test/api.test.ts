@@ -226,6 +226,23 @@ describe("safety policy", () => {
     expect(r.status).not.toBe("blocked");
   });
 
+  it("allows figurative use of \"roll number\" (no actual number)", async () => {
+    const r = await check("Is your child just a roll number, or someone their teachers truly know?");
+    expect(r.issues.map((i) => i.rule)).not.toContain("student_pii");
+  });
+
+  it("every built-in topic passes the safety rules on its own", async () => {
+    const { TOPICS } = await import("../src/content/topics.js");
+    for (const [category, topics] of Object.entries(TOPICS)) {
+      if (category === "ADMISSIONS") continue; // admissions copy is checked against an approved campaign elsewhere
+      for (const t of topics) {
+        const text = [t.hook, t.body].join("\n\n");
+        const r = await check(text, { category, overlayHeadline: t.headline, overlaySubtext: t.subtext } as never);
+        expect(r.status, `${category}/${t.key}: ${JSON.stringify(r.issues)}`).not.toBe("blocked");
+      }
+    }
+  });
+
   it("blocks competitor names", async () => {
     await prisma.competitor.create({ data: { name: "Example Rival Public School" } });
     const r = await check("We are better than Example Rival Public School");

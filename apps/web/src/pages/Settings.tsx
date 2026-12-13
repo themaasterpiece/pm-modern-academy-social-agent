@@ -191,7 +191,7 @@ function Health() {
         <Row label="FFmpeg (Reels)" ok={h.ffmpeg.ok} detail={h.ffmpeg.detail ?? h.ffmpeg.error} />
         <Row label="Media storage" ok={h.disk.ok && (h.disk.detail?.freeGb ?? 0) > 2} detail={h.disk.detail ? `${h.disk.detail.freeGb} GB free of ${h.disk.detail.totalGb} GB` : h.disk.error} />
         <Row label="Meta API" ok={h.meta.mode === "sandbox" || h.meta.appConfigured} detail={`${h.meta.mode} mode · Graph ${h.meta.graphVersion}${h.meta.mode === "live" && !h.meta.appConfigured ? " · app ID/secret missing" : ""}`} />
-        <Row label="Public media URL" ok={h.publicUrlIsHttps || h.meta.mode === "sandbox"} detail={h.publicBaseUrl} />
+        <Row label="Public media URL" ok={h.meta.mode === "sandbox" || (h.publicUrlIsHttps && h.publicUrl?.ok)} detail={`${h.publicBaseUrl} · ${h.publicUrl?.ok ? "reachable" : `not reachable from the server${h.publicUrl?.error ? ` (${h.publicUrl.error})` : ""}`}${!h.publicUrlIsHttps ? " · must be HTTPS for Instagram" : ""}`} />
         <Row label="Email (SMTP)" ok={h.email} detail={h.email ? "configured" : "not configured"} />
         <Row label="Publishing queue" ok detail={`${h.jobs.waiting} waiting · ${h.jobs.running} running`} />
         <Row label="API" ok detail={`version ${h.version} · up ${Math.round(h.uptimeSec / 60)} min`} />

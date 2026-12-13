@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { randomToken } from "../lib/crypto.js";
+import { env } from "../config/env.js";
 
 /**
  * Built-in fake Meta Graph API used when META_MODE=sandbox (development, tests, demos).
@@ -71,8 +72,13 @@ function requireToken(p: Record<string, string>, reply: FastifyReply, req: Fasti
 
 async function verifyUrl(url: string | undefined): Promise<boolean> {
   if (!url || !sandbox.verifyMediaUrls) return true;
+  // The sandbox runs inside the API, which may not be able to reach its own public
+  // (tunnel) address — fetch our own media through the local port instead. Whether the
+  // public address really works is reported separately in System health.
+  const base = env.PUBLIC_BASE_URL.replace(/\/$/, "");
+  const target = url.startsWith(base + "/") ? `http://127.0.0.1:${env.PORT}${url.slice(base.length)}` : url;
   try {
-    const res = await fetch(url, { method: "GET" });
+    const res = await fetch(target, { method: "GET" });
     return res.ok;
   } catch {
     return false;

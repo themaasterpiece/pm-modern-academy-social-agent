@@ -1,0 +1,107 @@
+# PM Modern Academy social media agent — runs beside the school ERP without touching it:
+# its own Compose project name, its own private network and volumes, and a single
+# published port (WEB_PORT, default 8090). Nothing else is exposed on the NAS.
+name: pmma-social
+
+x-app: &app
+  image: pmma-social-api:latest
+  build: { context: ., dockerfile: apps/api/Dockerfile }
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://pmma:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/pmma
+    REDIS_URL: redis://redis:6379/0
+    MEDIA_ROOT: /data/media
+    META_SANDBOX_URL: http://api:3000/__sandbox
+    TRUST_PROXY: "true"
+  volumes:
+    - media:/data/media
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  restart: unless-stopped
+  networks: [internal]
+  logging: { driver: json-file, options: { max-size: "10m", max-file: "5" } }
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pmma
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: pmma
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pmma -d pmma"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks: [internal]
+
+  redis:
+    image: redis:7-alpine
+    # BullMQ needs noeviction; AOF keeps the transport queue across restarts
+    # (PostgreSQL stays the source of truth for every job).
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks: [internal]
+
+  api:
+    <<: *app
+    command: ["api"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    depends_on:
+      api: { condition: service_healthy }
+
+  web:
+    image: pmma-social-web:latest
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    ports:
+      - "${WEB_BIND:-0.0.0.0}:${WEB_PORT:-8090}:80"
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [internal]
+
+  backup:
+    image: postgres:16-alpine
+    environment:
+      PGHOST: postgres
+      PGUSER: pmma
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: pmma
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+      BACKUP_HOUR_IST: ${BACKUP_HOUR_IST:-2}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+      - media:/data/media:ro
+      - ./deploy/scripts/backup-loop.sh:/backup-loop.sh:ro
+    entrypoint: ["/bin/sh", "/backup-loop.sh"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [internal]
+
+networks:
+  internal:
+    name: pmma-social-internal
+
+volumes:
+  pgdata: { name: pmma-social-pgdata }
+  redisdata: { name: pmma-social-redisdata }
+  media: { name: pmma-social-media }

@@ -174,7 +174,9 @@ export function templateCopy(input: CopyInput, topic: Topic, school: SchoolProfi
     hook = `Admissions for ${camp.academicYear} at ${name}, ${city}.`;
     body = `Classes: ${camp.classes.map((c) => c.className).join(", ") || "as per school office"}. Visit our campus, meet our teachers and ask us anything.`;
   }
-  const fb = `${hook}\n\n${body}\n\n👉 ${cta} — ${name}, ${school?.locality ?? "Ashok Nagar"}, ${city}. ${contact}`;
+  // Don't repeat the contact line when the CTA already says the same thing.
+  const contactTail = contact.toLowerCase().includes(cta.toLowerCase()) || cta.toLowerCase().includes(contact.toLowerCase()) ? "" : ` ${contact}`;
+  const fb = `${hook}\n\n${body}\n\n👉 ${cta} — ${name}, ${school?.locality ?? "Ashok Nagar"}, ${city}.${contactTail}`;
   const ig = `${hook}\n\n${body}\n\n👉 ${cta}. Link in bio.`;
   const slides = input.format === "CAROUSEL"
     ? [{ headline, body: topic.subtext }, ...(topic.bullets ?? ["Start small", "Stay consistent", "Celebrate progress"]).map((b) => ({ headline: b, body: topic.body.split(". ")[0] + "." })), { headline: "Want to know more?", body: `${cta}. ${name}, ${city}.` }]

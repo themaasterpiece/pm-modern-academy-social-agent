@@ -51,12 +51,19 @@ export async function healthRoutes(app: FastifyInstance) {
         return { freeGb: Math.round((s.bavail * s.bsize) / 1e9 * 10) / 10, totalGb: Math.round((s.blocks * s.bsize) / 1e9 * 10) / 10 };
       }),
     ]);
+    // Instagram downloads every image/video from PUBLIC_BASE_URL, so it must be reachable from the internet.
+    const publicUrl = await check(async () => {
+      const r = await fetch(`${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/api/health/live`, { signal: AbortSignal.timeout(8000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return "reachable";
+    });
     const [queuedJobs, runningJobs] = await Promise.all([prisma.publishingJob.count({ where: { status: { in: ["SCHEDULED", "QUEUED", "RETRY_WAIT"] } } }), prisma.publishingJob.count({ where: { status: "RUNNING" } })]);
     return {
       db, redis: cache, worker, ffmpeg, disk,
       meta: { mode: env.META_MODE, graphVersion: env.META_GRAPH_VERSION, appConfigured: !!(env.META_APP_ID && env.META_APP_SECRET) },
       publicBaseUrl: env.PUBLIC_BASE_URL,
       publicUrlIsHttps: env.PUBLIC_BASE_URL.startsWith("https://"),
+      publicUrl,
       email: !!env.SMTP_HOST,
       jobs: { waiting: queuedJobs, running: runningJobs },
       version: process.env.APP_VERSION ?? "dev",
