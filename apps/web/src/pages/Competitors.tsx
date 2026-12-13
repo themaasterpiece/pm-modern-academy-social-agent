@@ -9,6 +9,13 @@ import { PageHeader, Card, Loading, Empty, Badge, Modal, Field, lines } from "..
 const NA = <span className="text-slate-400 italic">Not publicly available</span>;
 const QUALITY: Record<string, string> = { verified: "bg-emerald-100 text-emerald-800", partial: "bg-amber-100 text-amber-900", unverified: "bg-slate-100 text-slate-600" };
 
+const FIELD_LABEL: Record<string, string> = {
+  facebookUrl: "Facebook page", instagramUrl: "Instagram profile", instagramUsername: "Instagram handle", followers: "follower count",
+  postingFrequency: "posting frequency", engagementNotes: "engagement", contentThemes: "content themes", brandingStyle: "branding style",
+  admissionCampaigns: "admission campaigns", distanceKm: "distance", fees: "fees", results: "board results", classesOffered: "classes offered",
+  facilities: "facilities", address: "address", website: "website", cbseAffiliation: "CBSE affiliation",
+};
+
 export function Competitors() {
   const list = useApi<any[]>("/api/competitors");
   const sum = useApi<any>("/api/competitors/summary");
@@ -80,7 +87,7 @@ function CompetitorModal({ id, onClose, onSaved }: { id: string | null; onClose:
             <ListBlock title="Facilities advertised" items={c.facilities} /><ListBlock title="Content themes" items={c.contentThemes} /><ListBlock title="USPs" items={c.usps} />
             <ListBlock title="Strengths" items={c.strengths} /><ListBlock title="Gaps in their marketing" items={c.weaknesses} /><ListBlock title="Our opportunities" items={c.opportunities} />
           </div>
-          {c.unavailable?.length > 0 && <p className="text-xs text-slate-500">Not publicly available: {c.unavailable.join(", ")}</p>}
+          {c.unavailable?.length > 0 && <p className="text-xs text-slate-500">Not publicly available: {c.unavailable.map((f: string) => FIELD_LABEL[f] ?? f).join(", ")}</p>}
           <div><div className="label">Sources</div><ul className="space-y-0.5">{(c.sources ?? []).map((s: any) => <li key={s.url}><a href={s.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-navy-700 underline">{s.title ?? s.url} <ExternalLink className="size-3" /></a>{s.accessedAt && <span className="text-xs text-slate-400"> · {s.accessedAt.slice(0, 10)}</span>}</li>)}{!c.sources?.length && <li>{NA}</li>}</ul></div>
           <div><div className="label">Observations</div><ul className="space-y-1">{c.observations.map((o: any) => <li key={o.id}><span className="text-slate-500">{fmtIst(o.observedAt, { day: "2-digit", month: "short", year: "numeric" })}</span> · {o.summary}</li>)}{!c.observations.length && <li className="muted">None yet</li>}</ul>
             {can("competitors:edit") && <div className="mt-2 flex gap-2"><input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add an observation (e.g. started an admissions campaign)" /><button className="btn-secondary" disabled={busy || note.length < 2} onClick={() => run(async () => { await api.post(`/api/competitors/${c.id}/observations`, { summary: note }); setNote(""); q.reload(); onSaved(); }, "Saved")}>Add</button></div>}
