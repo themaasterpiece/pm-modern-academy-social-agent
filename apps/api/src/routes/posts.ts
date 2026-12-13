@@ -107,6 +107,14 @@ export async function postRoutes(app: FastifyInstance) {
     return loadPost(id);
   });
 
+  /** Re-run the safety rules on the current text (e.g. after the rules were updated). */
+  app.post("/:id/safety-check", { preHandler: requireAuth("content:edit") }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    await resafety(id);
+    await audit({ userId: req.user!.id, action: "post.safety_rechecked", entityType: "post", entityId: id });
+    return loadPost(id);
+  });
+
   /** Re-render the creative with the current on-image text (no new AI copy). */
   app.post("/:id/render", { preHandler: requireAuth("content:edit") }, async (req) => {
     const { id } = parse(idParam, req.params);

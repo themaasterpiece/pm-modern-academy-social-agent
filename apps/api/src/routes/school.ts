@@ -1,3 +1,4 @@
+import { mediaDto } from "./media.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
@@ -28,7 +29,7 @@ export async function schoolRoutes(app: FastifyInstance) {
     const brand = await prisma.brandKit.findUnique({ where: { id: "brand" } });
     const logo = brand?.logoAssetId ? await prisma.mediaAsset.findUnique({ where: { id: brand.logoAssetId } }) : null;
     const assets = await prisma.brandAsset.findMany({ include: { media: true } });
-    return { ...brand, logo, assets };
+    return { ...brand, logo: logo ? mediaDto(logo) : null, assets: assets.map((a) => ({ ...a, media: mediaDto(a.media) })) };
   });
   app.put("/brand", { preHandler: requireAuth("settings:edit") }, async (req) => {
     const b = parse(z.object({

@@ -121,7 +121,7 @@ export async function sandboxRoutes(app: FastifyInstance) {
       return {
         data: [{
           id: PAGE_ID, name: "PM Modern Academy (Sandbox)", access_token: `sandbox-page-${randomToken(10)}`,
-          picture: { data: { url: "https://example.invalid/page.png" } }, followers_count: 1250,
+          picture: { data: { url: "data:image/svg+xml;utf8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 40 40%22%3E%3Crect width=%2240%22 height=%2240%22 rx=%228%22 fill=%22%230B3D91%22/%3E%3Ctext x=%2220%22 y=%2226%22 font-size=%2214%22 text-anchor=%22middle%22 fill=%22white%22 font-family=%22sans-serif%22%3EPM%3C/text%3E%3C/svg%3E" } }, followers_count: 1250,
           instagram_business_account: { id: IG_ID, username: "pmmodernacademy_sandbox", name: "PM Modern Academy", followers_count: 980 },
         }],
       };

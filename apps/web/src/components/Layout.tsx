@@ -1,0 +1,107 @@
+import { useState } from "react";
+import { NavLink, Outlet, useNavigate } from "react-router";
+import {
+  LayoutDashboard, CalendarDays, Sparkles, Search, Palette, Images, BarChart3, GraduationCap,
+  Workflow, Bell, ScrollText, Settings, Users, CheckSquare, OctagonX, PlayCircle, LogOut, Menu, Bot, Hand,
+} from "lucide-react";
+import { Facebook, Instagram } from "./BrandIcons";
+import { useAuth } from "../lib/auth";
+import { useAction, useApi } from "../lib/hooks";
+import { api } from "../lib/api";
+import { Modal, Field } from "./ui";
+
+const NAV = [
+  { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
+  { to: "/approvals", label: "Approval Queue", icon: CheckSquare, badge: "approvals" },
+  { to: "/calendar", label: "Content Calendar", icon: CalendarDays },
+  { to: "/studio", label: "AI Content Studio", icon: Sparkles },
+  { to: "/competitors", label: "Competitor Research", icon: Search },
+  { to: "/brand", label: "Brand Kit", icon: Palette },
+  { to: "/media-library", label: "Media Library", icon: Images },
+  { to: "/integrations/facebook", label: "Facebook Integration", icon: Facebook },
+  { to: "/integrations/instagram", label: "Instagram Integration", icon: Instagram },
+  { to: "/analytics", label: "Analytics", icon: BarChart3 },
+  { to: "/admissions", label: "Admissions Campaigns", icon: GraduationCap },
+  { to: "/automation", label: "Automation Rules", icon: Workflow },
+  { to: "/notifications", label: "Notifications", icon: Bell, badge: "notifications" },
+  { to: "/publishing", label: "Publishing Logs", icon: ScrollText },
+  { to: "/settings", label: "Settings", icon: Settings },
+  { to: "/users", label: "User Management", icon: Users },
+] as const;
+
+export function Layout() {
+  const { me, logout, can } = useAuth();
+  const nav = useNavigate();
+  const [open, setOpen] = useState(false);
+  const status = useApi<any>("/api/publishing/status", { refreshMs: 20_000 });
+  const dash = useApi<any>("/api/dashboard", { refreshMs: 60_000 });
+  const [stopOpen, setStopOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const { busy, run } = useAction();
+  const stopped = status.data?.publishingStopped;
+  const counts = { approvals: dash.data?.counts?.pendingApproval ?? 0, notifications: dash.data?.counts?.unreadNotifications ?? 0 } as Record<string, number>;
+
+  const doStop = () => run(async () => { await api.post("/api/publishing/stop", { reason: reason || undefined }); setStopOpen(false); setReason(""); status.reload(); dash.reload(); }, "All publishing stopped");
+  const doResume = () => run(async () => { await api.post("/api/publishing/resume"); status.reload(); dash.reload(); }, "Publishing resumed");
+
+  return (
+    <div className="flex h-full">
+      <aside className={`fixed inset-y-0 left-0 z-40 w-64 shrink-0 transform bg-navy-900 text-slate-200 transition lg:static lg:translate-x-0 ${open ? "translate-x-0" : "-translate-x-full"}`}>
+        <div className="flex h-16 items-center gap-2.5 border-b border-white/10 px-4">
+          <img src="/favicon.svg" alt="" className="size-8" />
+          <div className="leading-tight">
+            <div className="text-sm font-semibold text-white">PM Modern Academy</div>
+            <div className="text-[11px] text-slate-400">Social media agent</div>
+          </div>
+        </div>
+        <nav className="h-[calc(100%-4rem)] overflow-y-auto p-2" aria-label="Main">
+          {NAV.map((n) => (
+            <NavLink key={n.to} to={n.to} end={"end" in n} onClick={() => setOpen(false)}
+              className={({ isActive }) => `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${isActive ? "bg-white/10 font-medium text-white" : "text-slate-300 hover:bg-white/5 hover:text-white"}`}>
+              <n.icon className="size-4 shrink-0" />
+              <span className="flex-1">{n.label}</span>
+              {"badge" in n && counts[n.badge] > 0 && <span className="rounded-full bg-saffron-500 px-1.5 text-[11px] font-semibold text-navy-900">{counts[n.badge]}</span>}
+            </NavLink>
+          ))}
+        </nav>
+      </aside>
+      {open && <div className="fixed inset-0 z-30 bg-black/30 lg:hidden" onClick={() => setOpen(false)} />}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur">
+          <button className="btn-ghost p-2 lg:hidden" onClick={() => setOpen(true)} aria-label="Open menu"><Menu className="size-5" /></button>
+          <div className="hidden items-center gap-2 text-sm sm:flex">
+            {status.data?.operatingMode === "autonomous"
+              ? <span className="inline-flex items-center gap-1.5 rounded-full bg-violet-100 px-2.5 py-1 font-medium text-violet-800"><Bot className="size-4" /> Autonomous mode</span>
+              : <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-100 px-2.5 py-1 font-medium text-sky-800"><Hand className="size-4" /> Approval mode</span>}
+            {stopped && <span className="rounded-full bg-red-100 px-2.5 py-1 font-semibold text-red-800" data-testid="stopped-banner">Publishing stopped</span>}
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            {stopped
+              ? can("settings:edit") && <button className="btn bg-emerald-600 text-white hover:bg-emerald-700" disabled={busy} onClick={doResume}><PlayCircle className="size-4" /> Resume publishing</button>
+              : can("publishing:stop") && <button className="btn-danger" onClick={() => setStopOpen(true)} data-testid="stop-all"><OctagonX className="size-4" /> STOP ALL PUBLISHING</button>}
+            <div className="hidden text-right text-xs leading-tight md:block">
+              <div className="font-medium text-slate-800">{me?.user.name}</div>
+              <div className="text-slate-500">{me?.user.role.toLowerCase()}</div>
+            </div>
+            <button className="btn-ghost p-2" title="Sign out" aria-label="Sign out" onClick={async () => { await logout(); nav("/login"); }}><LogOut className="size-4" /></button>
+          </div>
+        </header>
+        {stopped && (
+          <div className="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-900">
+            <strong>All publishing is stopped.</strong> {status.data?.publishingStoppedReason ? `Reason: ${status.data.publishingStoppedReason.replace(/[.\s]+$/, "")}. ` : ""}Nothing will be posted to Facebook or Instagram until publishing is resumed. Content generation continues.
+          </div>
+        )}
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6"><Outlet /></main>
+      </div>
+
+      <Modal open={stopOpen} onClose={() => setStopOpen(false)} title="Stop all publishing?"
+        footer={<><button className="btn-secondary" onClick={() => setStopOpen(false)}>Cancel</button><button className="btn-danger" disabled={busy} onClick={doStop} data-testid="confirm-stop"><OctagonX className="size-4" /> Stop everything now</button></>}>
+        <p className="mb-3 text-sm text-slate-600">Every scheduled post and retry is put on hold immediately. A post that is already being uploaded to Meta at this second cannot be recalled. You can resume at any time.</p>
+        <Field label="Reason (optional, recorded in the audit log)">
+          <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Checking a post with wrong information" />
+        </Field>
+      </Modal>
+    </div>
+  );
+}
