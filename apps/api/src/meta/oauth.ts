@@ -50,7 +50,10 @@ export async function startOAuth(userId: string): Promise<string> {
   url.searchParams.set("client_id", appId());
   url.searchParams.set("redirect_uri", redirectUri());
   url.searchParams.set("state", state);
-  url.searchParams.set("scope", REQUIRED_SCOPES.join(","));
+  // Facebook Login for Business apps use a configuration (permissions chosen in the Meta dashboard);
+  // classic Facebook Login uses the scope list.
+  if (env.META_MODE === "live" && env.META_CONFIG_ID) url.searchParams.set("config_id", env.META_CONFIG_ID);
+  else url.searchParams.set("scope", REQUIRED_SCOPES.join(","));
   url.searchParams.set("response_type", "code");
   return url.toString();
 }

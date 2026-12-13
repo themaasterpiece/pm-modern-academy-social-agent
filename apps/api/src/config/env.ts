@@ -32,6 +32,8 @@ const schema = z.object({
   META_MODE: z.enum(["live", "sandbox"]).default("sandbox"),
   META_APP_ID: z.string().optional(),
   META_APP_SECRET: z.string().optional(),
+  /** Optional: Facebook Login for Business configuration ID (used instead of the scope list). */
+  META_CONFIG_ID: z.string().optional(),
   META_GRAPH_VERSION: z.string().default("v26.0"),
   META_SANDBOX_URL: z.string().optional(),
 

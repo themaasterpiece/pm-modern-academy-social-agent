@@ -193,6 +193,7 @@ export function renderTemplateSvg(name: TemplateName, s: Size, d: TemplateData, 
         body += bl.svg;
         y += bl.height + 18;
       }
+      if (name === "tip_card" && d.cta) body += ctaPill(d.cta, M, Math.min(y + 16, s.height - 260), b).svg;
       if (d.slideTotal && d.slideNumber) {
         body += `<text x="${s.width - M}" y="${s.height - 110}" text-anchor="end" font-family="Noto Sans" font-size="28" fill="${rgba("#FFFFFF", 0.8)}">${d.slideNumber}/${d.slideTotal}  →</text>`;
       }

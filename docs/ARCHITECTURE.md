@@ -5,7 +5,7 @@
 | Item | Found | Notes |
 |---|---|---|
 | OS | Linux x86_64, 4 vCPU, 15 GB RAM, no GPU | Build/test sandbox. Production target: Ravi's NAS (Docker). |
-| Node.js | 22.x, pnpm 10 | Runtime pinned to `node:22-bookworm-slim` in Docker. |
+| Node.js | 22.x, pnpm 10 | Docker runtime: Ubuntu 24.04 with the Node 22 binary from `node:22-bookworm-slim` (same base for build and runtime, so Prisma engines match OpenSSL). |
 | PostgreSQL | 16 | Same major version used in Compose (`postgres:16-alpine`). |
 | Redis | 7 | Compose uses `redis:7-alpine` with AOF persistence. |
 | Docker / Compose | 29 / v5 | Full stack tested with `docker compose up`. |
@@ -30,12 +30,12 @@
                 │                                                               └ notifications    │
                 │  backup (pg_dump + media tar, nightly, rotated)                                   │
                 └───────────────────────────────────────────────────────────────────────────────────┘
-       Public media URL (Cloudflare tunnel) ──▶ /media/public/*   (Instagram fetches images/videos from here)
+       Public media URL (Cloudflare tunnel) ──▶ /media/p/<token>.<ext>   (Instagram fetches images/videos from here)
 ```
 
 * **api** – Fastify 5 + TypeScript. Auth, RBAC, REST endpoints for every dashboard screen, Meta OAuth start/callback, media upload, tracked redirect links (`/r/:code`) and enquiry webhook.
 * **worker** – the same codebase started with `worker.ts`. Runs every background job. It needs no browser, no admin session and no Claude Code: it starts with the container (`restart: unless-stopped`).
-* **web** – React 19 + Vite + Tailwind 4 SPA served by nginx, which also proxies `/api` and `/media` to the api container.
+* **web** – React 19 + Vite + Tailwind 4 SPA served by nginx, which also proxies `/api`, `/media/`, `/r/` and `/__sandbox` to the api container (the dashboard page itself is `/media-library`).
 * **PostgreSQL** is the source of truth for every job. **Redis/BullMQ** is the execution transport. If Redis is wiped, the dispatcher rebuilds the queue from the database.
 
 ## 3. Scheduling and publishing engine
