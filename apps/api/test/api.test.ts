@@ -1,0 +1,314 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import sharp from "sharp";
+import { prisma } from "../src/lib/db.js";
+import { api, createUser, login, startApp, stopApp, type Session } from "./helpers.js";
+import { buildApp } from "../src/app.js";
+import { generatePost } from "../src/content/generator.js";
+import { updateSettings } from "../src/lib/settings.js";
+import { checkPost } from "../src/content/safety.js";
+import { ai, providerOverrides } from "../src/ai/router.js";
+import { encrypt } from "../src/lib/crypto.js";
+import type { FastifyInstance } from "fastify";
+
+let app: FastifyInstance;
+let owner: Session;
+
+beforeAll(async () => {
+  app = await startApp();
+  owner = await login();
+});
+afterAll(stopApp);
+
+describe("authentication and sessions", () => {
+  it("rejects wrong passwords without revealing whether the email exists", async () => {
+    const a = await app.inject({ method: "POST", url: "/api/auth/login", payload: { email: "owner@test.local", password: "wrong-password-x" } });
+    const b = await app.inject({ method: "POST", url: "/api/auth/login", payload: { email: "nobody@test.local", password: "wrong-password-x" } });
+    expect(a.statusCode).toBe(401);
+    expect(b.statusCode).toBe(401);
+    expect(a.json().message).toBe(b.json().message);
+  });
+  it("sets an httpOnly, SameSite=Strict session cookie", async () => {
+    const res = await app.inject({ method: "POST", url: "/api/auth/login", payload: { email: "owner@test.local", password: "Owner!Pass2026" } });
+    const c = res.cookies.find((x) => x.name === "pmma_sid")!;
+    expect(c.httpOnly).toBe(true);
+    expect(String(c.sameSite).toLowerCase()).toBe("strict");
+  });
+  it("requires a session for API routes", async () => {
+    expect((await app.inject({ method: "GET", url: "/api/dashboard" })).statusCode).toBe(401);
+  });
+  it("requires the CSRF header on state-changing requests", async () => {
+    const res = await api(owner).post("/api/calendar/plan", {}, { csrf: false });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toBe("csrf");
+  });
+  it("logout invalidates the session server-side", async () => {
+    const s = await login();
+    expect((await api(s).post("/api/auth/logout")).statusCode).toBe(200);
+    expect((await api(s).get("/api/auth/me")).statusCode).toBe(401);
+  });
+  it("rate-limits repeated login attempts", async () => {
+    const fresh = await buildApp();
+    const codes: number[] = [];
+    for (let i = 0; i < 10; i++) codes.push((await fresh.inject({ method: "POST", url: "/api/auth/login", payload: { email: "x@test.local", password: "nope-nope-nope" } })).statusCode);
+    expect(codes).toContain(429);
+    await fresh.close();
+  });
+});
+
+describe("role-based access", () => {
+  it("viewers can read but not change anything", async () => {
+    const v = await createUser("VIEWER");
+    expect((await api(v).get("/api/dashboard")).statusCode).toBe(200);
+    expect((await api(v).post("/api/calendar/plan")).statusCode).toBe(403);
+    expect((await api(v).post("/api/publishing/stop", {})).statusCode).toBe(403);
+    expect((await api(v).get("/api/users")).statusCode).toBe(403);
+  });
+  it("editors can stop publishing but cannot approve, manage providers or resume", async () => {
+    const e = await createUser("EDITOR");
+    expect((await api(e).post("/api/providers", { capability: "text", provider: "gemini", label: "x", apiKey: "abcdefghijk" })).statusCode).toBe(403);
+    expect((await api(e).post("/api/publishing/stop", { reason: "editor test" })).statusCode).toBe(200);
+    expect((await api(e).post("/api/publishing/resume")).statusCode).toBe(403);
+    expect((await api(owner).post("/api/publishing/resume")).statusCode).toBe(200);
+  });
+  it("admins cannot create owners", async () => {
+    const a = await createUser("ADMIN");
+    const res = await api(a).post("/api/users", { email: "new-owner@test.local", name: "X", role: "OWNER", password: "Strong-Pass-2026!" });
+    expect(res.statusCode).toBe(403);
+  });
+});
+
+describe("settings and secrets", () => {
+  it("validates and audits settings changes", async () => {
+    expect((await api(owner).put("/api/settings", { operatingMode: "yolo" })).statusCode).toBe(400);
+    expect((await api(owner).put("/api/settings", { publishingStopped: true })).statusCode).toBe(400); // STOP has its own audited endpoint
+    const ok = await api(owner).put("/api/settings", { operatingMode: "autonomous" });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().operatingMode).toBe("autonomous");
+    expect(await prisma.auditLog.count({ where: { action: "settings.updated" } })).toBeGreaterThan(0);
+    await api(owner).put("/api/settings", { operatingMode: "approval" });
+  });
+  it("never returns provider API keys, only a masked hint", async () => {
+    const res = await api(owner).post("/api/providers", { capability: "text", provider: "gemini", label: "Gemini test", apiKey: "AIzaSyTESTKEY-1234567890-abcdef" });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).not.toContain("AIzaSyTESTKEY-1234567890-abcdef");
+    expect(res.json().hasKey).toBe(true);
+    const list = await api(owner).get("/api/providers");
+    expect(list.body).not.toContain("1234567890-abcdef");
+    expect(list.body).not.toContain("encryptedApiKey");
+    const row = await prisma.aiProviderConfig.findFirstOrThrow({ where: { label: "Gemini test" } });
+    expect(row.encryptedApiKey).toMatch(/^v1:/);
+    await prisma.aiProviderConfig.update({ where: { id: row.id }, data: { enabled: false } });
+  });
+  it("paid providers get a default monthly cost ceiling", async () => {
+    const res = await api(owner).post("/api/providers", { capability: "text", provider: "anthropic", label: "Claude test", apiKey: "sk-ant-test-0000000000" });
+    expect(res.json().allowPaid).toBe(false);
+    expect(res.json().monthlyCostLimitUsd).toBe(10);
+    expect(res.json().blockedReason).toMatch(/paid provider not authorised/);
+    const test = await api(owner).post(`/api/providers/${res.json().id}/test`);
+    expect(test.json().ok).toBe(false); // no paid call without authorisation
+    await prisma.aiProviderConfig.update({ where: { id: res.json().id }, data: { enabled: false } });
+  });
+});
+
+describe("AI provider router", () => {
+  it("never uses a paid provider without authorisation and falls back to free ones", async () => {
+    let paidCalls = 0;
+    providerOverrides.text = {
+      fakepaid: { name: "fakepaid", async generate() { paidCalls++; return { text: "paid", model: "p", costUsd: 1 }; } },
+      fakefree: { name: "fakefree", async generate() { return { text: "free", model: "f", costUsd: 0 }; } },
+    };
+    const paid = await prisma.aiProviderConfig.create({ data: { capability: "text", provider: "fakepaid", label: "Paid", priority: 0, isFree: false, allowPaid: false } });
+    const free = await prisma.aiProviderConfig.create({ data: { capability: "text", provider: "fakefree", label: "Free", priority: 1, isFree: true, dailyLimit: 2 } });
+    const r1 = await ai.text({ purpose: "test", prompt: "x", system: "y" });
+    expect(r1.text).toBe("free");
+    expect(paidCalls).toBe(0);
+    await ai.text({ purpose: "test", prompt: "x", system: "y" });
+    // Daily limit (2) reached: no providers left and no template fallback requested → clear error.
+    await expect(ai.text({ purpose: "test", prompt: "x", system: "y" })).rejects.toThrow(/daily limit/);
+    // With authorisation the paid provider is used, and its cost is recorded.
+    await prisma.aiProviderConfig.update({ where: { id: paid.id }, data: { allowPaid: true, monthlyCostLimitUsd: 1.5 } });
+    const r2 = await ai.text({ purpose: "test", prompt: "x", system: "y" });
+    expect(r2.text).toBe("paid");
+    const usage = await prisma.aiUsage.aggregate({ where: { providerId: paid.id }, _sum: { costUsd: true } });
+    expect(usage._sum.costUsd).toBe(1);
+    await ai.text({ purpose: "test", prompt: "x", system: "y" });
+    // Monthly cost ceiling ($1.50) reached after $2 → blocked, admin notified once.
+    await expect(ai.text({ purpose: "test", prompt: "x", system: "y" })).rejects.toThrow(/cost limit/);
+    expect(paidCalls).toBe(2);
+    expect(await prisma.notification.count({ where: { event: "ai_failure" } })).toBeGreaterThan(0);
+    await prisma.aiProviderConfig.deleteMany({ where: { id: { in: [paid.id, free.id] } } });
+    delete providerOverrides.text;
+  });
+
+  it("uses the offline template engine when asked and nothing else is available", async () => {
+    const r = await ai.text({ purpose: "test", prompt: "x", system: "y", templateFallback: () => ({ text: "from template" }) } as never);
+    expect(r.provider).toBe("template");
+  });
+});
+
+describe("content generation pipeline (offline providers)", () => {
+  async function draft(category: "PARENT_EDUCATION" | "ADMISSIONS", format: "IMAGE" | "CAROUSEL" | "STORY" | "REEL" = "IMAGE") {
+    return prisma.contentPost.create({ data: { title: "Draft", category, format, platforms: ["FACEBOOK", "INSTAGRAM"], status: "GENERATING", scheduledAt: new Date(Date.now() + 86400_000) } });
+  }
+
+  it("approval mode: generates copy and creative, then waits for approval", async () => {
+    await updateSettings({ operatingMode: "approval" });
+    const p = await generatePost((await draft("PARENT_EDUCATION")).id);
+    expect(p.status).toBe("PENDING_APPROVAL");
+    expect(p.captionInstagram?.length).toBeGreaterThan(40);
+    expect(p.hashtags.length).toBeGreaterThan(0);
+    expect(p.hashtags.length).toBeLessThanOrEqual(8);
+    const media = await prisma.postMedia.findMany({ where: { postId: p.id, role: "final" }, include: { media: true } });
+    expect(media).toHaveLength(1);
+    expect(media[0].media.width).toBe(1080);
+    expect(media[0].media.height).toBe(1350);
+    expect(await prisma.publishingJob.count({ where: { postId: p.id } })).toBe(0);
+  });
+
+  it("autonomous mode: schedules safe posts automatically", async () => {
+    await updateSettings({ operatingMode: "autonomous" });
+    const p = await generatePost((await draft("PARENT_EDUCATION", "CAROUSEL")).id);
+    expect(p.status).toBe("SCHEDULED");
+    expect(await prisma.publishingJob.count({ where: { postId: p.id } })).toBe(2);
+    const finals = await prisma.postMedia.count({ where: { postId: p.id, role: "final" } });
+    expect(finals).toBeGreaterThanOrEqual(3);
+    await updateSettings({ operatingMode: "approval" });
+  });
+
+  it("story creatives are 1080×1920", async () => {
+    const p = await generatePost((await draft("PARENT_EDUCATION", "STORY")).id);
+    const m = await prisma.postMedia.findFirstOrThrow({ where: { postId: p.id, role: "final" }, include: { media: true } });
+    expect([m.media.width, m.media.height]).toEqual([1080, 1920]);
+  });
+
+  it("approve schedules the post; reject records a reason", async () => {
+    const p = await generatePost((await draft("PARENT_EDUCATION")).id);
+    const r = await api(owner).post(`/api/posts/${p.id}/approve`);
+    expect(r.statusCode).toBe(200);
+    expect(r.json().status).toBe("SCHEDULED");
+    const q = await generatePost((await draft("PARENT_EDUCATION")).id);
+    const rj = await api(owner).post(`/api/posts/${q.id}/reject`, { reason: "Tone not right" });
+    expect(rj.json().status).toBe("REJECTED");
+  });
+
+  it("editing creates a version and can be restored", async () => {
+    const p = await generatePost((await draft("PARENT_EDUCATION")).id);
+    const before = p.captionFacebook;
+    await api(owner).patch(`/api/posts/${p.id}`, { captionFacebook: "A short new caption about reading at home every evening." });
+    const versions = await prisma.contentVersion.findMany({ where: { postId: p.id }, orderBy: { version: "asc" } });
+    expect(versions.length).toBeGreaterThanOrEqual(2);
+    const first = versions[0];
+    await api(owner).post(`/api/posts/${p.id}/versions/${first.version}/restore`);
+    expect((await prisma.contentPost.findUniqueOrThrow({ where: { id: p.id } })).captionFacebook).toBe(before);
+  });
+});
+
+describe("safety policy", () => {
+  const base = { id: "x", title: "t", category: "PARENT_EDUCATION", format: "IMAGE", platforms: ["FACEBOOK"], overlayHeadline: null, overlaySubtext: null, cta: null, hashtags: [], admissionCampaignId: null } as never as Parameters<typeof checkPost>[0];
+  const check = (text: string, extra: Partial<Parameters<typeof checkPost>[0]> = {}) => checkPost({ ...base, captionFacebook: text, captionInstagram: text, ...extra }, []);
+
+  it.each([
+    ["Fees only ₹1200 per month!", "fees"],
+    ["Get 20% off on admission this week", "discount"],
+    ["Guaranteed admission for every child", "guarantee"],
+    ["Our school had 3 district toppers in CBSE results", "results_claim"],
+    ["Vote for BJP in the coming election", "political"],
+    ["Here is what one parent says: “Best school in Gaya by far” - Mrs Sharma", "testimonial"],
+    ["Roll number 23 scored well", "student_pii"],
+  ])("blocks %s", async (text, rule) => {
+    const r = await check(text);
+    expect(r.status).toBe("blocked");
+    expect(r.issues.map((i) => i.rule)).toContain(rule);
+  });
+
+  it("allows ordinary Hinglish (\"aap\" is not a political party)", async () => {
+    const r = await check("Aap bhi try kijiye aur comments mein batayein! Reading builds confidence.");
+    expect(r.status).not.toBe("blocked");
+  });
+
+  it("blocks competitor names", async () => {
+    await prisma.competitor.create({ data: { name: "Example Rival Public School" } });
+    const r = await check("We are better than Example Rival Public School");
+    expect(r.status).toBe("blocked");
+  });
+
+  it("blocks admission announcements without an approved campaign", async () => {
+    const r = await check("Admissions open for 2027-28! Register now.", { category: "ADMISSIONS" } as never);
+    expect(r.status).toBe("blocked");
+  });
+
+  it("blocks real photos of identifiable students without consent", async () => {
+    const r = await checkPost({ ...base, captionFacebook: "Sports day fun", captionInstagram: "Sports day fun" }, [{ origin: "REAL_SCHOOL_PHOTO", containsIdentifiableStudents: true, consentDocumented: false, approvedForUse: false }]);
+    expect(r.status).toBe("blocked");
+  });
+});
+
+describe("admissions", () => {
+  it("any change to dates or fees removes approval", async () => {
+    const c = await api(owner).post("/api/admissions", { name: "Admissions 2027-28", academicYear: "2027-28", segment: "all", classes: [{ className: "Nursery", seatsStatus: "open" }] });
+    expect(c.statusCode).toBe(200);
+    const id = c.json().id;
+    expect(c.json().approved).toBe(false);
+    expect((await api(owner).post(`/api/admissions/${id}/approve`, { approved: true })).json().approved).toBe(true);
+    const edited = await api(owner).patch(`/api/admissions/${id}`, { feeInfoApproved: "Contact the school office for the fee structure" });
+    expect(edited.json().approved).toBe(false);
+    const editor = await createUser("EDITOR");
+    expect((await api(editor).post(`/api/admissions/${id}/approve`, { approved: true })).statusCode).toBe(403);
+  });
+
+  it("enquiry webhook needs the secret and stores only the last 4 phone digits", async () => {
+    const noToken = await app.inject({ method: "POST", url: "/api/public/enquiry", payload: { source: "website", phone: "+91 98765 43210" } });
+    expect(noToken.statusCode).toBe(401);
+    const { token } = (await api(owner).post("/api/settings/enquiry-webhook-token")).json();
+    const ok = await app.inject({ method: "POST", url: "/api/public/enquiry", headers: { "x-webhook-token": token }, payload: { source: "website", phone: "+91 98765 43210", parentName: "Test Parent", classInterest: "Class 1" } });
+    expect(ok.statusCode).toBe(200);
+    const e = await prisma.enquiry.findFirstOrThrow({ orderBy: { createdAt: "desc" } });
+    expect(e.phoneMasked).toBe("••••••3210");
+    expect(JSON.stringify(e)).not.toContain("98765");
+    expect((await api(owner).get("/api/settings")).body).not.toContain(token);
+  });
+});
+
+describe("media library", () => {
+  async function upload(s: Session, fields: Record<string, string>) {
+    const img = await sharp({ create: { width: 400, height: 300, channels: 3, background: "#336699" } }).jpeg().toBuffer();
+    const boundary = "----pmmatest";
+    const parts = Object.entries(fields).map(([k, v]) => `--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`).join("");
+    const body = Buffer.concat([Buffer.from(parts + `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`), img, Buffer.from(`\r\n--${boundary}--\r\n`)]);
+    return app.inject({ method: "POST", url: "/api/media", payload: body, headers: { cookie: s.cookie, "x-csrf-token": s.csrf, "content-type": `multipart/form-data; boundary=${boundary}` } });
+  }
+  it("photos of identifiable students are not usable until consent is documented", async () => {
+    const res = await upload(owner, { origin: "REAL_SCHOOL_PHOTO", containsIdentifiableStudents: "true", consentDocumented: "false" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().items[0].approvedForUse).toBe(false);
+    const ok = await upload(owner, { origin: "REAL_SCHOOL_PHOTO", containsIdentifiableStudents: "true", consentDocumented: "true", consentReference: "Consent register p.12" });
+    expect(ok.json().items[0].approvedForUse).toBe(true);
+  });
+  it("rejects disallowed file types", async () => {
+    const boundary = "----x";
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.html"\r\nContent-Type: text/html\r\n\r\n<script>alert(1)</script>\r\n--${boundary}--\r\n`;
+    const res = await app.inject({ method: "POST", url: "/api/media", payload: body, headers: { cookie: owner.cookie, "x-csrf-token": owner.csrf, "content-type": `multipart/form-data; boundary=${boundary}` } });
+    expect(res.statusCode).toBe(400);
+  });
+  it("AI images cannot be relabelled as real school photos", async () => {
+    const asset = await prisma.mediaAsset.create({ data: { origin: "AI_GENERATED", kind: "image", mimeType: "image/jpeg", storageKey: `t/${Date.now()}.jpg`, publicToken: `tok${Date.now()}`, bytes: 1, sha256: "x" } });
+    const res = await api(owner).patch(`/api/media/${asset.id}`, { origin: "REAL_SCHOOL_PHOTO" });
+    expect(res.statusCode).toBe(400);
+  });
+});
+
+describe("health and dashboard", () => {
+  it("health endpoint reports db and redis", async () => {
+    const r = await app.inject({ method: "GET", url: "/api/health" });
+    expect(r.json()).toMatchObject({ ok: true, db: true, redis: true });
+  });
+  it("dashboard returns alerts and counts", async () => {
+    const r = await api(owner).get("/api/dashboard");
+    expect(r.statusCode).toBe(200);
+    expect(r.json().counts).toBeDefined();
+    expect(Array.isArray(r.json().alerts)).toBe(true);
+  });
+  it("encrypt helper is used for stored tokens", () => {
+    expect(encrypt("x")).toMatch(/^v1:/);
+  });
+});

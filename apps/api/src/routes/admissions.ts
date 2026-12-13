@@ -132,9 +132,11 @@ export async function publicAdmissionRoutes(app: FastifyInstance) {
     const settings = await getSettings();
     const token = req.headers["x-webhook-token"];
     if (!settings.enquiryWebhookToken || typeof token !== "string" || !safeEqual(token, settings.enquiryWebhookToken)) throw new AppError(401, "unauthorised", "Invalid webhook token");
-    const b = parse(z.object({ parentName: z.string().max(100).optional(), phoneLast4: z.string().regex(/^\d{4}$/).optional(), classInterest: z.string().max(40).optional(), ref: z.string().max(20).optional(), notes: z.string().max(1000).optional() }), req.body);
+    // A full phone number may be sent by a website form; only its last 4 digits are ever stored.
+    const b = parse(z.object({ parentName: z.string().max(100).optional(), phone: z.string().max(30).optional(), phoneLast4: z.string().regex(/^\d{4}$/).optional(), classInterest: z.string().max(40).optional(), ref: z.string().max(20).optional(), notes: z.string().max(1000).optional(), source: z.string().max(30).optional() }), req.body);
+    const last4 = b.phoneLast4 ?? (b.phone ? b.phone.replace(/\D/g, "").slice(-4) : "");
     const link = b.ref ? await prisma.trackedLink.findUnique({ where: { code: b.ref } }) : null;
-    const e = await prisma.enquiry.create({ data: { source: "website", parentName: b.parentName, phoneMasked: b.phoneLast4 ? `••••••${b.phoneLast4}` : null, classInterest: b.classInterest, trackedLinkCode: b.ref, postId: link?.postId, notes: b.notes } });
+    const e = await prisma.enquiry.create({ data: { source: "website", parentName: b.parentName, phoneMasked: last4.length === 4 ? `••••••${last4}` : null, classInterest: b.classInterest, trackedLinkCode: b.ref, postId: link?.postId, notes: b.notes } });
     return { ok: true, id: e.id };
   });
 }

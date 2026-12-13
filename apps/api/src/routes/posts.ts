@@ -94,7 +94,7 @@ export async function postRoutes(app: FastifyInstance) {
     }), req.body);
     const cur = await prisma.contentPost.findUniqueOrThrow({ where: { id } });
     if (["PUBLISHED", "PUBLISHING"].includes(cur.status)) throw badRequest("Published posts cannot be edited");
-    const data = { ...b, ctaLink: b.ctaLink || null, hashtags: b.hashtags?.map((h) => (h.startsWith("#") ? h : `#${h}`)) };
+    const data = { ...b, ...(b.ctaLink !== undefined ? { ctaLink: b.ctaLink || null } : {}), hashtags: b.hashtags?.map((h) => (h.startsWith("#") ? h : `#${h}`)) };
     let post = await prisma.contentPost.update({ where: { id }, data: { ...data, version: { increment: 1 } } });
     post = await prisma.contentPost.update({ where: { id }, data: { contentHash: contentHashOf(post.captionFacebook, post.captionInstagram, post.overlayHeadline) } });
     post = await resafety(id);
