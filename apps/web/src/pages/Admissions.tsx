@@ -22,6 +22,14 @@ export function Admissions() {
   );
 }
 
+/** "2027-2028", "2027 – 28", "2027/28" → "2027-28". Returns "" when it isn't a valid year range. */
+export function normalizeAcademicYear(v: string): string {
+  const m = (v ?? "").trim().match(/^(\d{4})\s*[-–—/]\s*(\d{2}|\d{4})$/);
+  if (!m) return "";
+  const end = m[2].slice(-2);
+  return (Number(m[1]) + 1) % 100 === Number(end) ? `${m[1]}-${end}` : "";
+}
+
 const blank = { name: "", academicYear: "", segment: "all", registrationOpens: "", registrationCloses: "", testDate: "", feeInfoApproved: "", discountApproved: "", scholarshipApproved: "", ctaText: "Enquire about admissions", ctaLink: "", contactPhone: "", postsPerWeek: 3, active: true, classes: [{ className: "Nursery", seatsStatus: "open" }] as { className: string; seatsStatus: string }[] };
 
 function Campaigns() {
@@ -32,7 +40,7 @@ function Campaigns() {
   const { busy, run } = useAction();
   const save = () => run(async () => {
     const n = (v: string) => (v ? v : null);
-    const body = { ...edit, registrationOpens: edit.registrationOpens ? fromIstInput(edit.registrationOpens) : null, registrationCloses: edit.registrationCloses ? fromIstInput(edit.registrationCloses) : null, testDate: edit.testDate ? fromIstInput(edit.testDate) : null, feeInfoApproved: n(edit.feeInfoApproved), discountApproved: n(edit.discountApproved), scholarshipApproved: n(edit.scholarshipApproved), ctaLink: edit.ctaLink || "", contactPhone: n(edit.contactPhone) };
+    const body = { ...edit, academicYear: normalizeAcademicYear(edit.academicYear), registrationOpens: edit.registrationOpens ? fromIstInput(edit.registrationOpens) : null, registrationCloses: edit.registrationCloses ? fromIstInput(edit.registrationCloses) : null, testDate: edit.testDate ? fromIstInput(edit.testDate) : null, feeInfoApproved: n(edit.feeInfoApproved), discountApproved: n(edit.discountApproved), scholarshipApproved: n(edit.scholarshipApproved), ctaLink: edit.ctaLink || "", contactPhone: n(edit.contactPhone) };
     delete body.id; delete body.approved; delete body.approvedAt; delete body.approvedBy; delete body.createdAt; delete body.updatedAt; delete body._count; delete body.phases;
     body.classes = edit.classes.map((c: any) => ({ className: c.className, seatsStatus: c.seatsStatus }));
     if (edit.id) await api.patch(`/api/admissions/${edit.id}`, body); else await api.post("/api/admissions", body);
@@ -61,13 +69,13 @@ function Campaigns() {
       {phases.data && <Card title="How the AI runs a campaign"><ol className="grid gap-2 text-sm md:grid-cols-5">{phases.data.map((p: any, i: number) => <li key={p.phase} className="rounded-lg bg-slate-50 p-3"><div className="font-medium capitalize">{i + 1}. {p.phase} <span className="text-xs font-normal text-slate-500">({p.weeks} wk)</span></div><div className="text-xs text-slate-600">{p.focus}</div></li>)}</ol></Card>}
 
       <Modal open={!!edit} onClose={() => setEdit(null)} wide title={edit?.id ? "Edit admission campaign" : "New admission campaign"}
-        footer={<><button className="btn-secondary" onClick={() => setEdit(null)}>Cancel</button><button className="btn-primary" disabled={busy || !edit?.name || !/^\d{4}-\d{2}$/.test(edit?.academicYear ?? "")} onClick={save}>Save</button></>}>
+        footer={<><button className="btn-secondary" onClick={() => setEdit(null)}>Cancel</button><button className="btn-primary" disabled={busy || !edit?.name || !normalizeAcademicYear(edit?.academicYear ?? "")} onClick={save}>Save</button></>}>
         {edit && (
           <div className="space-y-3">
             {edit.id && edit.approved && <div className="flex gap-2 rounded-lg bg-amber-50 p-2 text-sm text-amber-900"><ShieldAlert className="size-4 shrink-0" /> Changing dates, fees, offers or classes removes the approval until it is approved again.</div>}
             <div className="grid gap-3 md:grid-cols-3">
               <Field label="Name"><input className="input" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} placeholder="Admissions 2027-28" /></Field>
-              <Field label="Academic year" hint="Format 2027-28"><input className="input" value={edit.academicYear} onChange={(e) => setEdit({ ...edit, academicYear: e.target.value })} /></Field>
+              <Field label="Academic year" hint={edit.academicYear && !normalizeAcademicYear(edit.academicYear) ? "Use the form 2027-28 (the second year must follow the first)" : "e.g. 2027-28 or 2027-2028"}><input className="input" value={edit.academicYear} onChange={(e) => setEdit({ ...edit, academicYear: e.target.value })} /></Field>
               <Field label="Segment"><select className="input" value={edit.segment} onChange={(e) => setEdit({ ...edit, segment: e.target.value })}>{Object.entries(SEGMENTS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
               <Field label="Registration opens (IST)"><input type="datetime-local" className="input" value={edit.registrationOpens} onChange={(e) => setEdit({ ...edit, registrationOpens: e.target.value })} /></Field>
               <Field label="Registration closes (IST)"><input type="datetime-local" className="input" value={edit.registrationCloses} onChange={(e) => setEdit({ ...edit, registrationCloses: e.target.value })} /></Field>

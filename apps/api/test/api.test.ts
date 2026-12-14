@@ -270,6 +270,12 @@ describe("safety policy", () => {
 });
 
 describe("admissions", () => {
+  it("accepts the academic year written as 2027-2028", async () => {
+    const c = await api(owner).post("/api/admissions", { name: "Admissions 2027 -2028", academicYear: "2027-2028", segment: "all", classes: [{ className: "Nursery - UKG", seatsStatus: "open" }] });
+    expect(c.statusCode).toBe(200);
+    expect(c.json().academicYear).toBe("2027-28");
+  });
+
   it("any change to dates or fees removes approval", async () => {
     const c = await api(owner).post("/api/admissions", { name: "Admissions 2027-28", academicYear: "2027-28", segment: "all", classes: [{ className: "Nursery", seatsStatus: "open" }] });
     expect(c.statusCode).toBe(200);

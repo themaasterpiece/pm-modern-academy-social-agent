@@ -10,7 +10,7 @@ import { idParam, parse } from "./_util.js";
 
 const segment = z.enum(["nursery", "primary", "middle", "secondary", "class11", "all"]);
 const campaign = z.object({
-  name: z.string().min(2).max(200), academicYear: z.string().regex(/^\d{4}-\d{2}$/), segment,
+  name: z.string().min(2).max(200), academicYear: z.preprocess((v) => typeof v === "string" ? v.trim().replace(/^(\d{4})\s*[-–—/]\s*(?:\d{2})?(\d{2})$/, "$1-$2") : v, z.string().regex(/^\d{4}-\d{2}$/)), segment,
   registrationOpens: z.string().datetime().nullable().optional(), registrationCloses: z.string().datetime().nullable().optional(), testDate: z.string().datetime().nullable().optional(),
   feeInfoApproved: z.string().max(500).nullable().optional(), discountApproved: z.string().max(500).nullable().optional(), scholarshipApproved: z.string().max(500).nullable().optional(),
   ctaText: z.string().max(120).nullable().optional(), ctaLink: z.string().url().nullable().optional().or(z.literal("")), contactPhone: z.string().max(30).nullable().optional(),
