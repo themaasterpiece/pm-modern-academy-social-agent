@@ -11,6 +11,8 @@ import { artDirection, colourName } from "../src/creative/artDirection.js";
 import { cloudflareImageProvider } from "../src/ai/providers/cloudflare.js";
 import { azureTtsProvider } from "../src/ai/providers/voice.js";
 import { pexelsProvider, pixabayProvider } from "../src/ai/providers/stock.js";
+import { geminiTextProvider } from "../src/ai/providers/gemini.js";
+import { z } from "zod";
 import { ai, providerOverrides } from "../src/ai/router.js";
 import { generatePost } from "../src/content/generator.js";
 import { probeDuration, runFfmpeg } from "../src/creative/reel.js";
@@ -23,6 +25,7 @@ let server: Server;
 let base = "";
 const seen: Seen[] = [];
 let png: Buffer, jpg: Buffer, mp4: Buffer;
+let geminiCalls = 0;
 
 function last(prefix: string) {
   return [...seen].reverse().find((s) => s.url.startsWith(prefix))!;
@@ -45,6 +48,11 @@ beforeAll(async () => {
       seen.push(s);
       const u = new URL(req.url!, "http://x");
       const json = (o: unknown) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(o)); };
+      if (u.pathname.endsWith(":generateContent")) {
+        geminiCalls++;
+        const txt = geminiCalls === 1 ? '{"headline": 5}' : '{"headline": "Raise a reader"}';
+        return json({ candidates: [{ content: { parts: [{ text: txt }] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 } });
+      }
       if (u.pathname.includes("/ai/run/")) return json({ success: true, result: { image: png.toString("base64") } });
       if (u.pathname === "/cognitiveservices/v1") { res.setHeader("content-type", "audio/mpeg"); return res.end(Buffer.from("ID3fake-mp3")); }
       if (u.pathname === "/v1/search") return json({ photos: [
@@ -108,6 +116,20 @@ describe("art direction", () => {
 });
 
 describe("provider wire formats (local fake servers, no real keys)", () => {
+  it("Gemini sends a native JSON schema and repairs one invalid answer", async () => {
+    geminiCalls = 0;
+    const r = await geminiTextProvider.generate({ purpose: "t", system: "s", prompt: "p", schema: z.object({ headline: z.string() }) }, { apiKey: "gk", extra: { baseUrl: base } });
+    expect(r.json).toEqual({ headline: "Raise a reader" });
+    expect(r.model).toBe("gemini-3.5-flash-lite");
+    expect(geminiCalls).toBe(2);
+    const s = last("/models/gemini-3.5-flash-lite:generateContent");
+    expect(s.headers["x-goog-api-key"]).toBe("gk");
+    const body = JSON.parse(s.body.toString());
+    expect(body.generationConfig.responseMimeType).toBe("application/json");
+    expect(body.generationConfig.responseJsonSchema.properties.headline.type).toBe("string");
+    expect(body.contents[0].parts[0].text).toMatch(/did not match the required JSON format/);
+  });
+
   it("Cloudflare FLUX.2 sends multipart form data at ~1 MP and decodes the image", async () => {
     const r = await cloudflareImageProvider.generate({ purpose: "t", prompt: "a library", width: 1080, height: 1350, seed: 5 }, { apiKey: "tok", extra: { accountId: "acc", baseUrl: base } });
     expect(r.data.equals(png)).toBe(true);

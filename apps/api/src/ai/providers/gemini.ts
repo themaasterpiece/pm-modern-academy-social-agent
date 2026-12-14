@@ -1,5 +1,5 @@
 import { httpJson, httpRaw } from "../http.js";
-import { extractJson } from "../jsonSchema.js";
+import { extractJson, toStrictJsonSchema } from "../jsonSchema.js";
 import { ProviderError, type BinaryResult, type ImageProvider, type ImageRequest, type ProviderContext, type TextProvider, type TextRequest, type TextResult } from "../types.js";
 
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
@@ -10,32 +10,53 @@ interface GeminiResponse {
   promptFeedback?: { blockReason?: string };
 }
 
+export const GEMINI_DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite";
+
 export const geminiTextProvider: TextProvider = {
   name: "gemini",
   async generate<T>(req: TextRequest<T>, ctx: ProviderContext): Promise<TextResult<T>> {
     if (!ctx.apiKey) throw new ProviderError("gemini", "API key not configured", false);
-    const model = ctx.model || "gemini-2.5-flash";
-    const body = {
-      systemInstruction: { parts: [{ text: req.system }] },
-      contents: [{ role: "user", parts: [{ text: req.prompt + (req.schema ? "\n\nReturn ONLY valid JSON." : "") }] }],
-      generationConfig: { maxOutputTokens: req.maxTokens ?? 8192, ...(req.schema ? { responseMimeType: "application/json" } : {}) },
-      ...(req.webSearch ? { tools: [{ google_search: {} }] } : {}),
+    const model = ctx.model || GEMINI_DEFAULT_TEXT_MODEL;
+    // Native structured output (JSON Schema) when a schema is given; Google Search grounding can't be combined with it.
+    const nativeSchema = !!req.schema && !req.webSearch;
+    const call = async (prompt: string) => {
+      const body = {
+        systemInstruction: { parts: [{ text: req.system }] },
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          maxOutputTokens: req.maxTokens ?? 8192,
+          ...(nativeSchema ? { responseMimeType: "application/json", responseJsonSchema: toStrictJsonSchema(req.schema!) } : {}),
+        },
+        ...(req.webSearch ? { tools: [{ google_search: {} }] } : {}),
+      };
+      const data = await httpJson<GeminiResponse>("gemini", `${(ctx.extra?.baseUrl as string) || BASE}/models/${model}:generateContent`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": ctx.apiKey! },
+        body: JSON.stringify(body),
+      });
+      if (data.promptFeedback?.blockReason) throw new ProviderError("gemini", `Blocked: ${data.promptFeedback.blockReason}`, false);
+      const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("").trim();
+      if (!text) throw new ProviderError("gemini", "Empty response", true);
+      return { text, usage: data.usageMetadata };
     };
-    const data = await httpJson<GeminiResponse>("gemini", `${BASE}/models/${model}:generateContent`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": ctx.apiKey },
-      body: JSON.stringify(body),
-    });
-    if (data.promptFeedback?.blockReason) throw new ProviderError("gemini", `Blocked: ${data.promptFeedback.blockReason}`, false);
-    const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("").trim();
-    if (!text) throw new ProviderError("gemini", "Empty response", true);
+    const basePrompt = req.prompt + (req.schema && !nativeSchema ? "\n\nReturn ONLY valid JSON." : "");
+    let { text, usage } = await call(basePrompt);
     let json: T | undefined;
     if (req.schema) {
-      const parsed = req.schema.safeParse(extractJson(text));
-      if (!parsed.success) throw new ProviderError("gemini", "Output failed validation", true);
-      json = parsed.data;
+      const check = (t: string) => {
+        try { return req.schema!.safeParse(extractJson(t)); } catch (e) { return { success: false as const, error: e as Error }; }
+      };
+      let parsed = check(text);
+      if (!parsed.success) {
+        // One repair attempt with the validation error, then give up (the router falls back).
+        const problem = String((parsed.error as Error).message ?? parsed.error).slice(0, 600);
+        ({ text, usage } = await call(`${basePrompt}\n\nYour previous answer did not match the required JSON format (${problem}). Answer again with complete, valid JSON only.`));
+        parsed = check(text);
+        if (!parsed.success) throw new ProviderError("gemini", `Output failed validation: ${String((parsed.error as Error).message ?? parsed.error).slice(0, 300)}`, true);
+      }
+      json = parsed.data as T;
     }
-    return { text, json, model, inputTokens: data.usageMetadata?.promptTokenCount, outputTokens: data.usageMetadata?.candidatesTokenCount };
+    return { text, json, model, inputTokens: usage?.promptTokenCount, outputTokens: usage?.candidatesTokenCount };
   },
 };
 
