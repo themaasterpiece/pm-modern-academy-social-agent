@@ -13,7 +13,11 @@ tier never charges.
 | 4 | **Azure Speech** | Natural Indian voiceovers for Reels (English *Neerja*, Hindi *Swara*) | 500,000 characters/month (about 3,000 Reels) | 15 min |
 | 5 | **Google Gemini** | More varied, sharper captions and strategy | Free daily quota | 5 min |
 
-**Recommended order: 1 → 4 → 3 → 2 → 5.** Pexels gives the biggest jump in quality straight away.
+**Recommended order: 2 → 4 → 3 → 5, then 1 if possible.** Pixabay gives the biggest jump in quality straight away.
+
+> **Note (14 Dec 2026):** Pexels has paused new API keys ("New API key issuance is currently paused"). Use
+> **Pixabay** instead. It provides the same thing: real photos and portrait video clips for Reels. Add Pexels later
+> as a second source if Pexels reopens sign-ups.
 
 ---
 
