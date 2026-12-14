@@ -1,5 +1,5 @@
 import { esc, fontFamily, readableOn, rgba, SHADOW_DEF, textBlock } from "./svg.js";
-import { cardColours, cardLogoSlot, contactText, DEFAULT_LOOK, headFont, lockup, photoLayoutSvg, type Look } from "./looks.js";
+import { cardColours, cardLogoSlot, contactRow, contactText, DEFAULT_LOOK, headFont, lockup, photoLayoutSvg, type Look } from "./looks.js";
 
 export interface BrandContext {
   primary: string;
@@ -118,12 +118,11 @@ function ctaPill(text: string, x: number, y: number, b: BrandContext, anchor: "s
 }
 
 function contactStrip(b: BrandContext, s: Size, onDark = true): string {
-  const text = contactText(b);
-  if (!text) return "";
+  if (!contactText(b) && !b.whatsapp) return "";
   const y = s.height - 64;
   const fg = onDark ? "#FFFFFF" : b.text;
   return `<rect x="0" y="${y - 6}" width="${s.width}" height="70" fill="${onDark ? rgba("#000000", 0.35) : rgba(b.primary, 0.08)}"/>
-    <text x="${s.width / 2}" y="${y + 38}" text-anchor="middle" font-family="${fontFamily(text, b.latinFont, b.hindiFont)}" font-size="27" font-weight="700" fill="${fg}">${esc(text)}</text>`;
+    ${contactRow(b, s.width / 2, y + 38, s.width - 120, { colour: fg })}`;
 }
 
 function wrapSvg(s: Size, b: BrandContext, body: string): string {

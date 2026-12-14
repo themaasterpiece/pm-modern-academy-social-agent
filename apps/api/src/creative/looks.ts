@@ -1,4 +1,4 @@
-import { esc, rgba, readableOn, textBlock } from "./svg.js";
+import { esc, rgba, readableOn, textBlock, textWidthEm } from "./svg.js";
 import type { BrandContext, Size, TemplateData } from "./templates.js";
 
 /**
@@ -163,20 +163,67 @@ function cta(style: CtaStyle, text: string, x: number, y: number, fill: string, 
 }
 
 /** Phone, WhatsApp, website and short address from the School profile — whatever has been filled in. */
-export function contactText(b: BrandContext): string {
+export function contactText(b: BrandContext, withWhatsapp = true): string {
   const addr = b.address ? b.address.split(",").slice(0, 2).join(",").trim() : "";
-  const parts = [b.phone ? `Call ${b.phone}` : "", b.whatsapp && b.whatsapp !== b.phone ? `WhatsApp ${b.whatsapp}` : "", b.website?.replace(/^https?:\/\//, "").replace(/\/$/, "") ?? "", addr];
-  return parts.filter(Boolean).join("   •   ");
+  const waDigits = (b.whatsapp ?? "").replace(/\D/g, "").slice(-10);
+  // When the WhatsApp button is shown, don't repeat its number in the "Call" list.
+  const phones = (b.phone ?? "").split(/[/,;|]+/).map((x) => x.trim()).filter((x) => x && (withWhatsapp || !waDigits || x.replace(/\D/g, "").slice(-10) !== waDigits));
+  const parts = [phones.length ? `Call ${phones.join(" / ")}` : "", withWhatsapp && b.whatsapp && b.whatsapp !== b.phone ? `WhatsApp ${b.whatsapp}` : "", b.website?.replace(/^https?:\/\//, "").replace(/\/$/, "") ?? "", addr];
+  return parts.filter(Boolean).join(withWhatsapp ? "   •   " : "  •  ");
+}
+
+export const WHATSAPP_GREEN = "#25D366";
+
+/** "9430217310" → "94302 17310"; other formats are left as typed. */
+function prettyNumber(n: string): string {
+  const d = n.replace(/\D/g, "");
+  return d.length === 10 ? `${d.slice(0, 5)} ${d.slice(5)}` : n.trim();
+}
+
+/** Green "WhatsApp <number>" button (chat bubble icon + number). Returns its svg and width. */
+export function whatsappPill(number: string, x: number, baseline: number, size: number): { svg: string; width: number } {
+  const label = `WhatsApp ${prettyNumber(number)}`;
+  const h = Math.round(size * 1.6), r = h * 0.31;
+  const cyc = baseline - size * 0.35;
+  const iconX = x + 14 + r;
+  const width = Math.round(14 + 2 * r + 10 + textWidthEm(label, true) * size + 20);
+  const svg = `<g><rect x="${x}" y="${(cyc - h / 2).toFixed(1)}" rx="${h / 2}" width="${width}" height="${h}" fill="${WHATSAPP_GREEN}"/>
+    <circle cx="${iconX.toFixed(1)}" cy="${cyc.toFixed(1)}" r="${r.toFixed(1)}" fill="none" stroke="#FFFFFF" stroke-width="${(r * 0.22).toFixed(1)}"/>
+    <path d="M ${(iconX - r * 0.72).toFixed(1)} ${(cyc + r * 0.62).toFixed(1)} l ${(-r * 0.38).toFixed(1)} ${(r * 0.5).toFixed(1)} l ${(r * 0.62).toFixed(1)} ${(-r * 0.16).toFixed(1)} z" fill="#FFFFFF"/>
+    <path d="M ${(iconX - r * 0.38).toFixed(1)} ${(cyc - r * 0.42).toFixed(1)} q 0 ${(r * 0.8).toFixed(1)} ${(r * 0.8).toFixed(1)} ${(r * 0.8).toFixed(1)}" fill="none" stroke="#FFFFFF" stroke-width="${(r * 0.3).toFixed(1)}" stroke-linecap="round"/>
+    <text x="${(iconX + r + 10).toFixed(1)}" y="${baseline}" font-family="'Noto Sans', sans-serif" font-size="${size}" font-weight="700" fill="#FFFFFF">${esc(label)}</text></g>`;
+  return { svg, width };
+}
+
+/**
+ * Contact row: a green WhatsApp button (when a WhatsApp number is set) followed by the phone, website and
+ * locality. Shrinks the type until it fits maxWidth.
+ */
+export function contactRow(b: BrandContext, x: number, baseline: number, maxWidth: number, opts: { anchor?: "start" | "middle" | "end"; colour?: string; size?: number } = {}): string {
+  const wa = b.whatsapp?.trim() ? b.whatsapp.trim() : "";
+  const text = contactText(b, !wa);
+  if (!text && !wa) return "";
+  const gap = 22;
+  // The WhatsApp button keeps a larger size; the text line shrinks first.
+  let f = opts.size ?? 27, pf = f + 3;
+  const measure = () => (wa ? whatsappPill(wa, 0, 0, pf).width : 0) + (wa && text ? gap : 0) + (text ? textWidthEm(text, true) * f : 0);
+  while (measure() > maxWidth && (f > 19 || pf > 22)) { if (f > 19) f -= 1; else pf -= 1; }
+  const total = measure();
+  const anchor = opts.anchor ?? "middle";
+  let cx = anchor === "middle" ? x - total / 2 : anchor === "end" ? x - total : x;
+  let out = "";
+  if (wa) { const p = whatsappPill(wa, Math.round(cx), baseline, pf); out += p.svg; cx += p.width + gap; }
+  if (text) out += `<text x="${Math.round(cx)}" y="${baseline}" font-family="${bodyFont(text, b)}" font-size="${f}" font-weight="700" fill="${opts.colour ?? "#FFFFFF"}">${esc(text)}</text>`;
+  return out;
 }
 
 /** Contact line on a translucent band so it reads on any photo. */
 function contactBand(b: BrandContext, s: Size, baseline: number, opts: { anchor?: "start" | "middle" | "end"; x?: number; band?: boolean; colour?: string } = {}): string {
-  const text = contactText(b);
-  if (!text) return "";
+  if (!contactText(b) && !b.whatsapp) return "";
   const anchor = opts.anchor ?? "middle";
   const x = opts.x ?? (anchor === "middle" ? s.width / 2 : anchor === "start" ? M : s.width - M);
-  const band = opts.band === false ? "" : `<rect x="0" y="${baseline - 38}" width="${s.width}" height="56" fill="#000000" fill-opacity="0.42"/>`;
-  return `${band}<text x="${x}" y="${baseline}" text-anchor="${anchor}" font-family="${bodyFont(text, b)}" font-size="27" font-weight="700" fill="${opts.colour ?? "#FFFFFF"}">${esc(text)}</text>`;
+  const band = opts.band === false ? "" : `<rect x="0" y="${baseline - 40}" width="${s.width}" height="60" fill="#000000" fill-opacity="0.42"/>`;
+  return band + contactRow(b, x, baseline, s.width - 2 * M, { anchor, colour: opts.colour });
 }
 
 /** Measure a text block's height without placing it. */
@@ -267,7 +314,7 @@ export function photoLayoutSvg(s: Size, d: TemplateData, b: BrandContext, look: 
       y += hh;
       if (d.subtext) { const t = sub({ x, y: y + 6, maxWidth: iw, colour: rgba(ink, 0.78) }); body += t.svg; y += t.height + 12; }
       if (ctaText) { body += cta(look.cta, ctaText, x, y + 22, accent, "#FFFFFF", b).svg; y += 72 + 28; }
-      if (contactText(b)) body += `<text x="${x}" y="${cy + ch - pad + 6}" font-family="${bodyFont(contactText(b), b)}" font-size="24" font-weight="700" fill="${rgba(ink, 0.8)}">${esc(contactText(b))}</text>`;
+      body += contactRow(b, x, cy + ch - pad + 6, iw, { anchor: "start", colour: rgba(ink, 0.8), size: 24 });
       body += lockup(b, meta.logo, s, true);
       break;
     }
