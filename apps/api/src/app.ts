@@ -41,7 +41,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
   await app.register(cookie, { secret: env.SESSION_SECRET });
   await app.register(rateLimit, { global: true, max: 600, timeWindow: "1 minute", allowList: (req) => req.url.startsWith("/__sandbox") || req.url.startsWith("/media/p/") });
-  await app.register(multipart, { limits: { fileSize: 200 * 1024 * 1024, files: 10 } });
+  await app.register(multipart, { limits: { fileSize: 200 * 1024 * 1024, files: 30 } });
 
   app.addHook("onRequest", loadSession);
 

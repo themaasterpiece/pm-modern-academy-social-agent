@@ -19,6 +19,8 @@ enum Role {
   ADMIN
   EDITOR
   VIEWER
+  /// Staff who may only upload photos (phone upload page); uploads wait for review.
+  UPLOADER
 }
 
 model User {

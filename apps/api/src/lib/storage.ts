@@ -43,6 +43,8 @@ export interface SaveMediaInput {
   durationSec?: number;
   width?: number;
   height?: number;
+  /** Staff uploads wait for a reviewer before the agent may use them. */
+  pendingReview?: boolean;
 }
 
 export async function saveMedia(input: SaveMediaInput): Promise<MediaAsset> {
@@ -60,7 +62,7 @@ export async function saveMedia(input: SaveMediaInput): Promise<MediaAsset> {
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, input.data);
   // Real photos with identifiable students are blocked from use until consent is documented.
-  const approvedForUse = !(input.containsIdentifiableStudents && !input.consentDocumented);
+  const approvedForUse = !input.pendingReview && !(input.containsIdentifiableStudents && !input.consentDocumented);
   return prisma.mediaAsset.create({
     data: {
       origin: input.origin, kind, mimeType: input.mimeType, storageKey, publicToken: token,

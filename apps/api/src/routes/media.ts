@@ -1,3 +1,5 @@
+import { notify } from "../notify/index.js";
+import sharp from "sharp";
 import type { FastifyInstance } from "fastify";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -17,10 +19,33 @@ export function mediaDto(m: { id: string; publicToken: string; mimeType: string 
   return { ...rest, url: `/media/p/${m.publicToken}.${extFor(m.mimeType)}`, publicUrl: publicUrl(m as never) };
 }
 
+export const REVIEW_TAG = "needs-review";
+
+/**
+ * Phone photos: apply the EXIF rotation (so they are never sideways), strip EXIF/GPS location data,
+ * and cap the long side at 3000 px. Other files pass through unchanged.
+ */
+async function normaliseUpload(f: { data: Buffer; mime: string; name: string }) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(f.mime)) return f;
+  try {
+    const img = sharp(f.data, { failOn: "none" }).rotate().resize({ width: 3000, height: 3000, fit: "inside", withoutEnlargement: true });
+    const data = f.mime === "image/png" ? await img.png().toBuffer() : f.mime === "image/webp" ? await img.webp({ quality: 90 }).toBuffer() : await img.jpeg({ quality: 90, mozjpeg: true }).toBuffer();
+    return { ...f, data };
+  } catch {
+    throw badRequest(`"${f.name}" is not a readable image`);
+  }
+}
+
 export async function mediaRoutes(app: FastifyInstance) {
-  app.get("/", { preHandler: requireAuth() }, async (req) => {
-    const q = parse(z.object({ origin: z.enum(ORIGINS).optional(), kind: z.string().optional(), q: z.string().optional(), take: z.coerce.number().max(200).default(60), skip: z.coerce.number().default(0) }), req.query);
-    const where = { ...(q.origin ? { origin: q.origin } : {}), ...(q.kind ? { kind: q.kind } : {}), ...(q.q ? { OR: [{ title: { contains: q.q, mode: "insensitive" as const } }, { tags: { has: q.q.toLowerCase() } }] } : {}) };
+  app.get("/", { preHandler: requireAuth(undefined, { uploader: true }) }, async (req) => {
+    const q = parse(z.object({ origin: z.enum(ORIGINS).optional(), kind: z.string().optional(), q: z.string().optional(), review: z.coerce.boolean().optional(), mine: z.coerce.boolean().optional(), take: z.coerce.number().max(200).default(60), skip: z.coerce.number().default(0) }), req.query);
+    const where = {
+      ...(q.origin ? { origin: q.origin } : {}), ...(q.kind ? { kind: q.kind } : {}),
+      ...(q.q ? { OR: [{ title: { contains: q.q, mode: "insensitive" as const } }, { tags: { has: q.q.toLowerCase() } }] } : {}),
+      ...(q.review ? { tags: { has: REVIEW_TAG } } : {}),
+      // Staff uploaders only ever see their own uploads.
+      ...(req.user!.role === "UPLOADER" || q.mine ? { uploadedBy: req.user!.id } : {}),
+    };
     const [items, total] = await Promise.all([
       prisma.mediaAsset.findMany({ where, orderBy: { createdAt: "desc" }, take: q.take, skip: q.skip, include: { _count: { select: { postMedia: true } } } }),
       prisma.mediaAsset.count({ where }),
@@ -34,19 +59,24 @@ export async function mediaRoutes(app: FastifyInstance) {
     const files: { data: Buffer; mime: string; name: string }[] = [];
     for await (const part of req.parts()) {
       if (part.type === "file") {
+        if (/heic|heif/i.test(part.mimetype)) throw badRequest("iPhone HEIC photos can't be used. On the iPhone choose Settings → Camera → Formats → Most Compatible, or share the photo as JPEG.");
         if (!ALLOWED_UPLOAD_MIME.includes(part.mimetype)) throw badRequest(`File type ${part.mimetype} is not allowed`);
-        files.push({ data: await part.toBuffer(), mime: part.mimetype, name: part.filename });
+        files.push(await normaliseUpload({ data: await part.toBuffer(), mime: part.mimetype, name: part.filename }));
       } else fields[part.fieldname] = String(part.value);
     }
     if (!files.length) throw badRequest("No file uploaded");
-    const origin = (fields.origin ?? "REAL_SCHOOL_PHOTO") as MediaOrigin;
+    const isStaff = req.user!.role === "UPLOADER";
+    // Staff uploads are always real school photos/videos and wait for review before the agent can use them.
+    const origin = (isStaff ? "REAL_SCHOOL_PHOTO" : fields.origin ?? "REAL_SCHOOL_PHOTO") as MediaOrigin;
     if (!ORIGINS.includes(origin as (typeof ORIGINS)[number])) throw badRequest("Invalid origin");
     const created = [];
     for (const f of files) {
       const asset = await saveMedia({
         data: f.data, mimeType: f.mime, origin, title: (fields.title || f.name).slice(0, 200),
-        tags: (fields.tags ?? "").split(",").map((t) => t.trim().toLowerCase()).filter(Boolean),
+        tags: [...new Set([...(fields.tags ?? "").split(",").map((t) => t.trim().toLowerCase()).filter(Boolean), ...(isStaff ? ["staff-upload", REVIEW_TAG] : [])])].slice(0, 30),
+        description: fields.description?.slice(0, 2000) || undefined,
         uploadedBy: req.user!.id,
+        pendingReview: isStaff,
         containsIdentifiableStudents: fields.containsIdentifiableStudents === "true",
         consentDocumented: fields.consentDocumented === "true",
         consentReference: fields.consentReference || undefined,
@@ -55,23 +85,35 @@ export async function mediaRoutes(app: FastifyInstance) {
       created.push(asset);
       await audit({ userId: req.user!.id, action: "media.uploaded", entityType: "media", entityId: asset.id, details: { origin, title: asset.title, identifiable: asset.containsIdentifiableStudents, consent: asset.consentDocumented } });
     }
+    if (isStaff) {
+      await notify({
+        event: "approval_needed", severity: "info",
+        title: `${created.length} new staff photo${created.length > 1 ? "s" : ""} to review`,
+        body: `${req.user!.name} uploaded ${created.length} file${created.length > 1 ? "s" : ""} from the phone upload page. Review them in Media Library → Waiting for review before the agent can use them.`,
+        dedupeKey: `staffupload:${req.user!.id}:${new Date().toISOString().slice(0, 13)}`,
+      });
+    }
     return { items: created.map(mediaDto) };
   });
 
-  app.patch("/:id", { preHandler: requireAuth("media:upload") }, async (req) => {
+  app.patch("/:id", { preHandler: requireAuth("media:manage") }, async (req) => {
     const { id } = parse(idParam, req.params);
-    const b = parse(z.object({ title: z.string().max(200).optional(), description: z.string().max(2000).nullable().optional(), tags: z.array(z.string().max(40)).max(30).optional(), origin: z.enum(ORIGINS).optional(), containsIdentifiableStudents: z.boolean().optional(), consentDocumented: z.boolean().optional(), consentReference: z.string().max(300).nullable().optional(), licenseInfo: z.string().max(500).nullable().optional() }), req.body);
+    const b = parse(z.object({ title: z.string().max(200).optional(), description: z.string().max(2000).nullable().optional(), tags: z.array(z.string().max(40)).max(30).optional(), origin: z.enum(ORIGINS).optional(), containsIdentifiableStudents: z.boolean().optional(), consentDocumented: z.boolean().optional(), consentReference: z.string().max(300).nullable().optional(), licenseInfo: z.string().max(500).nullable().optional(), approve: z.boolean().optional() }), req.body);
+    const { approve, ...b2 } = b;
     const cur = await prisma.mediaAsset.findUniqueOrThrow({ where: { id } });
     // AI images can never be relabelled as real school photos.
     if (cur.origin === "AI_GENERATED" && b.origin && b.origin !== "AI_GENERATED") throw badRequest("AI-generated media cannot be relabelled as real or stock photos");
     const identifiable = b.containsIdentifiableStudents ?? cur.containsIdentifiableStudents;
     const consent = b.consentDocumented ?? cur.consentDocumented;
-    const m = await prisma.mediaAsset.update({ where: { id }, data: { ...b, tags: b.tags?.map((t) => t.toLowerCase()), approvedForUse: !(identifiable && !consent) } });
-    await audit({ userId: req.user!.id, action: "media.updated", entityType: "media", entityId: id, details: b });
+    let tags = (b2.tags ?? cur.tags).map((t) => t.toLowerCase());
+    if (approve) tags = tags.filter((t) => t !== REVIEW_TAG);
+    const pending = tags.includes(REVIEW_TAG);
+    const m = await prisma.mediaAsset.update({ where: { id }, data: { ...b2, tags, approvedForUse: !pending && !(identifiable && !consent) } });
+    await audit({ userId: req.user!.id, action: approve ? "media.approved" : "media.updated", entityType: "media", entityId: id, details: b });
     return mediaDto(m);
   });
 
-  app.delete("/:id", { preHandler: requireAuth("media:upload") }, async (req) => {
+  app.delete("/:id", { preHandler: requireAuth("media:manage") }, async (req) => {
     const { id } = parse(idParam, req.params);
     const used = await prisma.postMedia.count({ where: { mediaId: id, post: { status: { in: ["PUBLISHED", "SCHEDULED", "PUBLISHING", "PARTIALLY_PUBLISHED"] } } } });
     if (used) throw badRequest("This media is used by a scheduled or published post and cannot be deleted");

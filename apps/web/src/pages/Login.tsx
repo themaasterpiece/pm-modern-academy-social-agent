@@ -6,16 +6,18 @@ import { Spinner } from "../components/ui";
 export function Login() {
   const { me, login } = useAuth();
   const nav = useNavigate();
+  const next = new URLSearchParams(window.location.search).get("next");
+  const dest = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  if (me) return <Navigate to="/" replace />;
+  if (me) return <Navigate to={dest} replace />;
   return (
     <div className="flex min-h-full items-center justify-center bg-gradient-to-br from-navy-900 via-navy-800 to-navy-700 p-4">
       <form className="card w-full max-w-sm p-6" onSubmit={async (e) => {
         e.preventDefault(); setBusy(true); setError(null);
-        try { await login(email, password); nav("/"); } catch (err) { setError((err as Error).message); } finally { setBusy(false); }
+        try { await login(email, password); nav(dest); } catch (err) { setError((err as Error).message); } finally { setBusy(false); }
       }}>
         <div className="mb-5 flex items-center gap-3">
           <img src="/favicon.svg" alt="" className="size-10" />

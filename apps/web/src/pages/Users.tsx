@@ -6,7 +6,7 @@ import { useAuth } from "../lib/auth";
 import { fmtIst } from "../lib/format";
 import { PageHeader, Card, Loading, Badge, Modal, Field, Toggle } from "../components/ui";
 
-const ROLES: Record<string, string> = { OWNER: "Full control, including other owners", ADMIN: "Everything except managing owners", EDITOR: "Create and edit content, upload media, stop publishing. Cannot approve or change settings.", VIEWER: "Read-only" };
+const ROLES: Record<string, string> = { OWNER: "Full control, including other owners", ADMIN: "Everything except managing owners", EDITOR: "Create and edit content, upload media, stop publishing. Cannot approve or change settings.", VIEWER: "Read-only", UPLOADER: "Staff photo uploader: can only use the phone upload page (/upload). Uploads wait for review." };
 
 export function Users() {
   const { can, me } = useAuth();

@@ -21,16 +21,20 @@ import { Notifications } from "./pages/Notifications";
 import { Publishing } from "./pages/Publishing";
 import { Settings } from "./pages/Settings";
 import { Users } from "./pages/Users";
+import { Upload } from "./pages/Upload";
 
-function Protected({ children }: { children: ReactNode }) {
+function Protected({ children, staffOk = false }: { children: ReactNode; staffOk?: boolean }) {
   const { me, loading } = useAuth();
   if (loading) return <Loading />;
-  if (!me) return <Navigate to="/login" replace />;
+  if (!me) return <Navigate to={staffOk ? "/login?next=/upload" : "/login"} replace />;
+  // Staff uploaders only have the phone upload page.
+  if (me.user.role === "UPLOADER" && !staffOk) return <Navigate to="/upload" replace />;
   return <>{children}</>;
 }
 
 const router = createBrowserRouter([
   { path: "/login", element: <Login /> },
+  { path: "/upload", element: <Protected staffOk><Upload /></Protected> },
   {
     path: "/",
     element: <Protected><Layout /></Protected>,

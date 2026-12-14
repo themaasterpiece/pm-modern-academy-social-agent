@@ -307,6 +307,59 @@ describe("media library", () => {
     const res = await app.inject({ method: "POST", url: "/api/media", payload: body, headers: { cookie: owner.cookie, "x-csrf-token": owner.csrf, "content-type": `multipart/form-data; boundary=${boundary}` } });
     expect(res.statusCode).toBe(400);
   });
+  it("staff uploaders: phone photo is auto-rotated, location data removed, kept for review, and they can do nothing else", async () => {
+    // Re-use the viewer's session (login is rate-limited) and make that account a staff uploader for this test.
+    const staff = await createUser("VIEWER");
+    await prisma.user.update({ where: { id: staff.userId }, data: { role: "UPLOADER" } });
+    // A phone-style JPEG: stored landscape 400×300 with EXIF orientation 6 (rotate 90°) and GPS-like EXIF.
+    const raw = await sharp({ create: { width: 400, height: 300, channels: 3, background: "#aa6633" } }).withMetadata({ orientation: 6, exif: { IFD0: { Make: "TestPhone", Copyright: "GPS 24.79N 85.00E" } } }).jpeg().toBuffer();
+    expect((await sharp(raw).metadata()).orientation).toBe(6);
+    const boundary = "----staff";
+    const fields = { origin: "AI_GENERATED", tags: "sports,assembly", title: "Sports day", containsIdentifiableStudents: "false", consentDocumented: "false" };
+    const parts = Object.entries(fields).map(([k, v]) => `--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`).join("");
+    const body = Buffer.concat([Buffer.from(parts + `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="IMG_1.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`), raw, Buffer.from(`\r\n--${boundary}--\r\n`)]);
+    const res = await app.inject({ method: "POST", url: "/api/media", payload: body, headers: { cookie: staff.cookie, "x-csrf-token": staff.csrf, "content-type": `multipart/form-data; boundary=${boundary}` } });
+    expect(res.statusCode).toBe(200);
+    const m = res.json().items[0];
+    expect(m.origin).toBe("REAL_SCHOOL_PHOTO"); // staff can't label uploads as AI/stock
+    expect(m.approvedForUse).toBe(false);
+    expect(m.tags).toEqual(expect.arrayContaining(["sports", "assembly", "staff-upload", "needs-review"]));
+    expect([m.width, m.height]).toEqual([300, 400]); // rotated upright
+    const stored = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: m.id } });
+    const { readMedia } = await import("../src/lib/storage.js");
+    const meta = await sharp(await readMedia(stored)).metadata();
+    expect(meta.orientation ?? 1).toBe(1);
+    expect(meta.exif).toBeUndefined();
+    // Reviewers are told.
+    expect(await prisma.notification.count({ where: { title: { contains: "staff photo" } } })).toBeGreaterThan(0);
+    // Staff see only their own uploads and nothing else in the dashboard API.
+    const own = await api(staff).get("/api/media");
+    expect(own.statusCode).toBe(200);
+    expect(own.json().items.every((x: { uploadedBy: string }) => x.uploadedBy === staff.userId)).toBe(true);
+    for (const url of ["/api/posts", "/api/dashboard", "/api/settings", "/api/providers"]) expect((await api(staff).get(url)).statusCode).toBe(403);
+    expect((await api(staff).patch(`/api/media/${m.id}`, { approve: true })).statusCode).toBe(403);
+    expect((await api(staff).del(`/api/media/${m.id}`)).statusCode).toBe(403);
+    // Review queue and approval by an owner.
+    const queue = await api(owner).get("/api/media?review=true");
+    expect(queue.json().items.map((x: { id: string }) => x.id)).toContain(m.id);
+    const ok = await api(owner).patch(`/api/media/${m.id}`, { approve: true });
+    expect(ok.json().approvedForUse).toBe(true);
+    expect(ok.json().tags).not.toContain("needs-review");
+    // A normal edit of a still-pending photo must not approve it.
+    const res2 = await app.inject({ method: "POST", url: "/api/media", payload: body, headers: { cookie: staff.cookie, "x-csrf-token": staff.csrf, "content-type": `multipart/form-data; boundary=${boundary}` } });
+    const m2 = res2.json().items[0];
+    expect((await api(owner).patch(`/api/media/${m2.id}`, { title: "x" })).json().approvedForUse).toBe(false);
+    await prisma.user.update({ where: { id: staff.userId }, data: { role: "VIEWER" } });
+  });
+
+  it("explains iPhone HEIC photos instead of failing silently", async () => {
+    const boundary = "----heic";
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="IMG.HEIC"\r\nContent-Type: image/heic\r\n\r\nxxxx\r\n--${boundary}--\r\n`;
+    const res = await app.inject({ method: "POST", url: "/api/media", payload: body, headers: { cookie: owner.cookie, "x-csrf-token": owner.csrf, "content-type": `multipart/form-data; boundary=${boundary}` } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().message).toMatch(/Most Compatible/);
+  });
+
   it("AI images cannot be relabelled as real school photos", async () => {
     const asset = await prisma.mediaAsset.create({ data: { origin: "AI_GENERATED", kind: "image", mimeType: "image/jpeg", storageKey: `t/${Date.now()}.jpg`, publicToken: `tok${Date.now()}`, bytes: 1, sha256: "x" } });
     const res = await api(owner).patch(`/api/media/${asset.id}`, { origin: "REAL_SCHOOL_PHOTO" });

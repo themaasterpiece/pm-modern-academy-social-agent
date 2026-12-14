@@ -68,9 +68,14 @@ export async function loadSession(req: FastifyRequest) {
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /** Require an authenticated user (and a valid CSRF header for mutating requests). */
-export function requireAuth(perm?: Permission) {
+/**
+ * Route guard. Staff uploaders (role UPLOADER) may only use routes that need "media:upload" or that opt in
+ * with { uploader: true }; everything else in the dashboard API is closed to them.
+ */
+export function requireAuth(perm?: Permission, opts: { uploader?: boolean } = {}) {
   return async (req: FastifyRequest) => {
     if (!req.user) throw new AppError(401, "unauthenticated", "Please sign in");
+    if (req.user.role === "UPLOADER" && perm !== "media:upload" && !opts.uploader) throw forbidden();
     if (!SAFE_METHODS.has(req.method)) {
       const header = req.headers["x-csrf-token"];
       if (typeof header !== "string" || !req.csrfToken || !safeEqual(header, req.csrfToken)) {

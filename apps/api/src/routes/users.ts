@@ -8,7 +8,7 @@ import { canAssignRole } from "../auth/permissions.js";
 import { hashPassword, passwordProblems } from "../auth/password.js";
 import { idParam, parse } from "./_util.js";
 
-const role = z.enum(["OWNER", "ADMIN", "EDITOR", "VIEWER"]);
+const role = z.enum(["OWNER", "ADMIN", "EDITOR", "VIEWER", "UPLOADER"]);
 const pub = { id: true, email: true, name: true, role: true, active: true, lastLoginAt: true, createdAt: true } as const;
 
 export async function userRoutes(app: FastifyInstance) {

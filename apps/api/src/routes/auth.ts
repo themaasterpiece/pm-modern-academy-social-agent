@@ -37,7 +37,7 @@ export async function authRoutes(app: FastifyInstance) {
     return { user: { id: u.id, email: u.email, name: u.name, role: u.role }, csrfToken: req.csrfToken, permissions: ROLE_PERMISSIONS[u.role] };
   });
 
-  app.post("/password", { preHandler: requireAuth() }, async (req) => {
+  app.post("/password", { preHandler: requireAuth(undefined, { uploader: true }) }, async (req) => {
     const body = parse(z.object({ currentPassword: z.string(), newPassword: z.string().max(200) }), req.body);
     if (!(await verifyPassword(req.user!.passwordHash, body.currentPassword))) throw new AppError(400, "invalid_password", "Current password is incorrect");
     const problem = passwordProblems(body.newPassword);
