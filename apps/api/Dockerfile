@@ -37,7 +37,7 @@ FROM os AS runtime
 WORKDIR /app
 COPY --from=build --chown=node:node /out /app
 COPY apps/api/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh && mkdir -p /data/media && chown node:node /data /data/media /app
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh && mkdir -p /data/media && chown node:node /data /data/media /app
 ENV NODE_ENV=production PORT=3000 HOST=0.0.0.0 MEDIA_ROOT=/data/media
 USER node
 EXPOSE 3000
