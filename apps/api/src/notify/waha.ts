@@ -21,7 +21,7 @@ export async function sendWaha(phone: string, text: string): Promise<void> {
     method: "POST",
     headers: { "content-type": "application/json", ...(env.WAHA_API_KEY ? { "x-api-key": env.WAHA_API_KEY } : {}) },
     body: JSON.stringify({ session: env.WAHA_SESSION, chatId: wahaChatId(phone), text, linkPreview: true }),
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(45_000), // WAHA (WEBJS engine) can take a while on a busy NAS
   });
   if (!res.ok) throw new Error(`WhatsApp (WAHA) HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
 }
