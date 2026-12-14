@@ -60,6 +60,7 @@ Protect the file: `chmod 600 .env`.
 ## 4. Start it
 
 ```sh
+mkdir -p backups && chmod 700 backups   # the backup folder must exist before the first start
 docker compose up -d --build      # first build takes 5–10 minutes
 docker compose ps                 # api, postgres, redis should say "healthy"
 docker compose logs -f api        # Ctrl+C to stop following
