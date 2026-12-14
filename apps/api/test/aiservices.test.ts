@@ -92,8 +92,8 @@ describe("art direction", () => {
     expect(a.prompt).toMatch(/lower third for a headline/);
     expect(a.prompt).toMatch(/no text, letters/);
     expect(a.negativePrompt).toMatch(/extra fingers/);
-    expect(a.stockQueries[0]).toBe("students science laboratory");
-    expect(a.stockQueries).toContain("students science experiment");
+    expect(a.stockQueries[0]).toBe("indian students science lab");
+    expect(a.stockQueries).toContain("indian students science");
     expect(a.stockQueries.length).toBeLessThanOrEqual(4);
   });
 
@@ -189,6 +189,10 @@ describe("provider wire formats (local fake servers, no real keys)", () => {
     const v = await pixabayProvider.search({ purpose: "t", query: "school kids", kind: "video", orientation: "portrait" }, { apiKey: "xk", extra: { baseUrl: base } });
     expect(v.externalId).toBe("pixabay:41");
     expect(v.data.equals(mp4)).toBe(true);
+  });
+
+  it("Pixabay: indianOnly drops results whose tags don't show an Indian setting", async () => {
+    await expect(pixabayProvider.search({ purpose: "t", query: "school library", kind: "photo", orientation: "portrait", indianOnly: true }, { apiKey: "xk", extra: { baseUrl: base } })).rejects.toThrow(/No unused photo/);
   });
 });
 

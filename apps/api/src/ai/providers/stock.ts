@@ -29,6 +29,22 @@ async function download(provider: string, url: string): Promise<{ data: Buffer; 
   return { data, mimeType: res.headers.get("content-type")?.split(";")[0] || "application/octet-stream" };
 }
 
+/**
+ * Indian-context filter. Stock libraries return many non-Indian results even for "indian school" (East Asian
+ * students, ballet, snow…), so with indianOnly we keep a result only when its tags/description mention India
+ * and nothing in them points to another country or setting.
+ */
+const INDIAN = /\b(india|indian|hindu|hindi|desi|bihar|bihari|patna|gaya|delhi|mumbai|kolkata|varanasi|banaras|lucknow|jaipur|rajasthan|kerala|punjab|bengal|gujarat|odisha|assam|saree|sari|kurta|salwar|dupatta|rangoli|diwali|deepavali|holi|diya|chhath|bindi|turban|ganga|ganges)\b/i;
+const NOT_INDIAN = /\b(chin(a|ese)|japan(ese)?|korea(n)?|vietnam(ese)?|thai(land)?|philippin\w*|indonesia\w*|malaysia\w*|east asian|ballet|ballerina|christmas|santa|snow|winter coat|african|africa|europe(an)?|america(n)?|caucasian|hijab|mosque|church)\b/i;
+export function looksIndian(text: string | undefined): boolean {
+  if (!text) return false;
+  return INDIAN.test(text) && !NOT_INDIAN.test(text);
+}
+/** Pexels has no tags on videos; the page URL slug ("/video/indian-girl-writing-123/") carries the title. */
+function slug(url: string): string {
+  return url.replace(/^https?:\/\/[^/]+\//, "").replace(/[-/_]+/g, " ");
+}
+
 /** Seeded pick among the best few candidates, so posts don't all get the top result. */
 function pick<T>(items: T[], seed = 0, pool = 6): T | undefined {
   if (!items.length) return undefined;
@@ -36,7 +52,7 @@ function pick<T>(items: T[], seed = 0, pool = 6): T | undefined {
   return items[Math.abs(seed) % n];
 }
 
-interface PexelsPhoto { id: number; width: number; height: number; url: string; photographer: string; src: { original: string; large2x: string; portrait: string } }
+interface PexelsPhoto { id: number; width: number; height: number; url: string; alt?: string; photographer: string; src: { original: string; large2x: string; portrait: string } }
 interface PexelsVideo { id: number; width: number; height: number; url: string; duration: number; user: { name: string }; video_files: { id: number; quality: string | null; file_type: string; width: number | null; height: number | null; link: string }[] }
 
 export const pexelsProvider: StockProvider = {
@@ -50,7 +66,7 @@ export const pexelsProvider: StockProvider = {
     if (req.kind === "photo") {
       q.set("size", "large");
       const r = await cached(`pexels:p:${q}`, () => httpJson<{ photos: PexelsPhoto[] }>("pexels", `${base}/v1/search?${q}`, { headers }));
-      const photo = pick(r.photos.filter((p) => !exclude.has(`pexels:${p.id}`) && Math.min(p.width, p.height) >= 1080), req.seed);
+      const photo = pick(r.photos.filter((p) => !exclude.has(`pexels:${p.id}`) && Math.min(p.width, p.height) >= 1080 && (!req.indianOnly || looksIndian(`${p.alt ?? ""} ${slug(p.url)}`))), req.seed);
       if (!photo) throw new ProviderError("pexels", `No unused photo for "${req.query}"`, false);
       const file = await download("pexels", photo.src.large2x || photo.src.original);
       return { ...file, model: "pexels-photo", costUsd: 0, externalId: `pexels:${photo.id}`, source: "pexels", author: photo.photographer, sourceUrl: photo.url, license: "Pexels License (free for commercial use)", width: photo.width, height: photo.height };
@@ -59,7 +75,7 @@ export const pexelsProvider: StockProvider = {
     const r = await cached(`pexels:v:${q}`, () => httpJson<{ videos: PexelsVideo[] }>("pexels", `${base}/videos/search?${q}`, { headers }));
     const want = req.orientation === "portrait";
     const usable = r.videos
-      .filter((v) => !exclude.has(`pexels:${v.id}`) && v.duration >= (req.minDurationSec ?? 3) && v.duration <= 90)
+      .filter((v) => !exclude.has(`pexels:${v.id}`) && v.duration >= (req.minDurationSec ?? 3) && v.duration <= 90 && (!req.indianOnly || looksIndian(slug(v.url))))
       .map((v) => {
         const files = v.video_files.filter((f) => f.file_type === "video/mp4" && f.width && f.height && (want ? f.height! > f.width! : true) && Math.min(f.width!, f.height!) >= 720);
         // Smallest file that is still at least 1080 on the short side (or the largest available below that).
@@ -74,8 +90,8 @@ export const pexelsProvider: StockProvider = {
   },
 };
 
-interface PixabayImage { id: number; pageURL: string; user: string; largeImageURL: string; imageWidth: number; imageHeight: number }
-interface PixabayVideo { id: number; pageURL: string; user: string; duration: number; videos: Record<"large" | "medium" | "small" | "tiny", { url: string; width: number; height: number; size: number }> }
+interface PixabayImage { id: number; pageURL: string; tags?: string; user: string; largeImageURL: string; imageWidth: number; imageHeight: number }
+interface PixabayVideo { id: number; pageURL: string; tags?: string; user: string; duration: number; videos: Record<"large" | "medium" | "small" | "tiny", { url: string; width: number; height: number; size: number }> }
 
 export const pixabayProvider: StockProvider = {
   name: "pixabay",
@@ -89,14 +105,14 @@ export const pixabayProvider: StockProvider = {
       q.set("orientation", req.orientation === "portrait" ? "vertical" : req.orientation === "landscape" ? "horizontal" : "all");
       q.set("min_width", "1080");
       const r = await cached(`pixabay:p:${q}`, () => httpJson<{ hits: PixabayImage[] }>("pixabay", `${base}/api/?${q}`));
-      const img = pick(r.hits.filter((h) => !exclude.has(`pixabay:${h.id}`)), req.seed);
+      const img = pick(r.hits.filter((h) => !exclude.has(`pixabay:${h.id}`) && (!req.indianOnly || looksIndian(`${h.tags ?? ""} ${slug(h.pageURL)}`))), req.seed);
       if (!img) throw new ProviderError("pixabay", `No unused photo for "${req.query}"`, false);
       const file = await download("pixabay", img.largeImageURL);
       return { ...file, model: "pixabay-photo", costUsd: 0, externalId: `pixabay:${img.id}`, source: "pixabay", author: img.user, sourceUrl: img.pageURL, license: "Pixabay Content License (free for commercial use)", width: img.imageWidth, height: img.imageHeight };
     }
     const r = await cached(`pixabay:v:${q}`, () => httpJson<{ hits: PixabayVideo[] }>("pixabay", `${base}/api/videos/?${q}`));
     const usable = r.hits
-      .filter((h) => !exclude.has(`pixabay:${h.id}`) && h.duration >= (req.minDurationSec ?? 3) && h.duration <= 90)
+      .filter((h) => !exclude.has(`pixabay:${h.id}`) && h.duration >= (req.minDurationSec ?? 3) && h.duration <= 90 && (!req.indianOnly || looksIndian(`${h.tags ?? ""} ${slug(h.pageURL)}`)))
       .map((h) => {
         const portrait = (["large", "medium"] as const).map((k) => h.videos[k]).find((v) => v?.url && v.height > v.width && v.width >= 720);
         // Landscape clips are centre-cropped to 9:16, so they need 4K to stay sharp.

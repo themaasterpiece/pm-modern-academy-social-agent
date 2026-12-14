@@ -76,6 +76,8 @@ export interface StockRequest {
   /** "source:id" values already used, so the same clip/photo is not reused. */
   exclude?: string[];
   seed?: number;
+  /** Keep only results whose description/tags clearly show an Indian setting (see stock.ts). */
+  indianOnly?: boolean;
 }
 
 export interface StockResult extends BinaryResult {

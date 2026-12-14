@@ -118,3 +118,20 @@ describe("structured output helpers", () => {
     expect(extractJson('Here you go:\n```json\n{"x": 1}\n```')).toEqual({ x: 1 });
   });
 });
+
+describe("design variety and Indian context", async () => {
+  const { looksIndian } = await import("../src/ai/providers/stock.js");
+  const { pickLook, PHOTO_LAYOUTS } = await import("../src/creative/looks.js");
+  it("keeps only Indian-context stock results", () => {
+    expect(looksIndian("india, school, children, uniform")).toBe(true);
+    expect(looksIndian("indian girl writing notebook")).toBe(true);
+    expect(looksIndian("asian students, chinese, classroom")).toBe(false);
+    expect(looksIndian("ballet, dancer, girl, india")).toBe(false);
+    expect(looksIndian("school, children, classroom")).toBe(false);
+  });
+  it("varies the layout and avoids recently used ones", () => {
+    const layouts = new Set(Array.from({ length: 40 }, (_, i) => pickLook(i * 97 + 3).layout));
+    expect(layouts.size).toBe(PHOTO_LAYOUTS.length);
+    for (let i = 0; i < 30; i++) expect(["classic", "top", "panel"]).not.toContain(pickLook(i, ["classic", "top", "panel"]).layout);
+  });
+});

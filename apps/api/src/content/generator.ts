@@ -8,6 +8,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { SIZES, type TemplateName } from "../creative/templates.js";
+import { PHOTO_LAYOUTS, pickLook, type Look } from "../creative/looks.js";
 import { prisma } from "../lib/db.js";
 import { sha256 } from "../lib/crypto.js";
 import { logger } from "../lib/logger.js";
@@ -53,9 +54,9 @@ function stockLicence(r: { license: string; author: string; source: string; sour
 
 async function stockPhoto(post: ContentPost, queries: string[], size: { width: number; height: number }, seed: number, exclude: string[]): Promise<Background | null> {
   const label = CATEGORY_LABEL[post.category].toLowerCase();
-  for (const query of queries.slice(0, 3)) {
+  for (const query of queries.slice(0, 4)) {
     try {
-      const r = await ai.stock({ purpose: `stock:${post.category}`, query, kind: "photo", orientation: size.height > size.width ? "portrait" : "square", exclude, seed });
+      const r = await ai.stock({ purpose: `stock:${post.category}`, query, kind: "photo", orientation: size.height > size.width ? "portrait" : "square", exclude, seed, indianOnly: true });
       exclude.push(r.externalId);
       const asset = await saveMedia({
         data: r.data, mimeType: r.mimeType, origin: "LICENSED_STOCK",
@@ -126,9 +127,9 @@ async function backgroundFor(post: ContentPost, scene: string, size: { width: nu
 /** A licensed stock video clip for one Reel scene, or null if none is available. */
 async function stockClip(post: ContentPost, scene: string, minDurationSec: number, seed: number, exclude: string[]): Promise<{ data: Buffer; asset: MediaAsset } | null> {
   const brief = artDirection({ scene, category: post.category, layout: "story", seed });
-  for (const query of brief.stockQueries.slice(0, 2)) {
+  for (const query of brief.stockQueries.slice(0, 3)) {
     try {
-      const r = await ai.stock({ purpose: `stock-video:${post.category}`, query, kind: "video", orientation: "portrait", minDurationSec, exclude, seed });
+      const r = await ai.stock({ purpose: `stock-video:${post.category}`, query, kind: "video", orientation: "portrait", minDurationSec, exclude, seed, indianOnly: true });
       exclude.push(r.externalId);
       const asset = await saveMedia({
         data: r.data, mimeType: r.mimeType.startsWith("video/") ? r.mimeType : "video/mp4", origin: "LICENSED_STOCK",
@@ -168,7 +169,22 @@ async function attach(postId: string, mediaId: string, role: string, position = 
 
 async function renderAndSave(post: ContentPost, template: TemplateName, size: { width: number; height: number }, data: Parameters<typeof renderCreative>[0]["data"], background: Buffer | undefined, brand: Awaited<ReturnType<typeof loadBrandContext>>, seed: number) {
   const jpg = await renderCreative({ template, size, data, background, brand, seed });
-  return saveMedia({ data: jpg, mimeType: "image/jpeg", origin: "RENDERED_CREATIVE", title: `${post.title} (${template})`.slice(0, 200), tags: [post.category.toLowerCase(), "final"] });
+  return saveMedia({ data: jpg, mimeType: "image/jpeg", origin: "RENDERED_CREATIVE", title: `${post.title} (${template})`.slice(0, 200), tags: [post.category.toLowerCase(), "final", ...(data.look ? [`look:${data.look.layout}`] : [])] });
+}
+
+/** Layouts used by the most recent posts, newest first, so the next post can look different. */
+async function recentLayouts(excludePostId: string, n = 3): Promise<string[]> {
+  const rows = await prisma.mediaAsset.findMany({
+    where: { tags: { hasSome: PHOTO_LAYOUTS.map((l) => `look:${l}`) }, NOT: { postMedia: { some: { postId: excludePostId } } } },
+    select: { tags: true }, orderBy: { createdAt: "desc" }, take: 30,
+  });
+  const out: string[] = [];
+  for (const r of rows) {
+    const l = r.tags.find((t) => t.startsWith("look:"))?.slice(5);
+    if (l && !out.includes(l)) out.push(l);
+    if (out.length >= n) break;
+  }
+  return out;
 }
 
 export async function buildCreatives(post: ContentPost, copy: Copy): Promise<MediaAsset[]> {
@@ -176,6 +192,9 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
   const seed = parseInt(sha256(post.id).slice(0, 8), 16);
   const label = CATEGORY_LABEL[post.category];
   const finals: MediaAsset[] = [];
+  // A fresh design on every (re)generation: different layout from the last few posts, and a different look
+  // when the same post is regenerated.
+  const look: Look = pickLook(seed + (await prisma.contentVersion.count({ where: { postId: post.id } })) * 7919, await recentLayouts(post.id));
   await prisma.postMedia.deleteMany({ where: { postId: post.id } });
 
   const template = copy.template as TemplateName;
@@ -184,7 +203,7 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
     : null;
   const baseData = {
     headline: copy.overlayHeadline, subtext: copy.overlaySubtext || undefined, cta: copy.cta, label: post.occasion ? undefined : label,
-    bullets: copy.bullets, attribution: copy.attribution || undefined,
+    bullets: copy.bullets, attribution: copy.attribution || undefined, look,
     academicYear: camp?.approved ? camp.academicYear : undefined,
     classes: camp?.approved ? camp.classes.filter((c) => c.seatsStatus !== "closed").map((c) => c.className) : undefined,
   };
@@ -207,7 +226,7 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
       const s = slides[i];
       const tpl: TemplateName = i === 0 ? "carousel_cover" : i === total - 1 ? "carousel_end" : "carousel_content";
       const final = await renderAndSave(post, tpl, SIZES.portrait,
-        { headline: s.headline, subtext: s.body || undefined, cta: i === total - 1 ? copy.cta : undefined, label: i === 0 ? label : undefined, swipeHint: i === 0, slideNumber: i, slideTotal: total - 1, imageNote: i === 0 ? bg.note : undefined },
+        { headline: s.headline, subtext: s.body || undefined, cta: i === total - 1 ? copy.cta : undefined, label: i === 0 ? label : undefined, swipeHint: i === 0, slideNumber: i, slideTotal: total - 1, imageNote: i === 0 ? bg.note : undefined, look },
         i === 0 ? bg.data : undefined, brand, seed + i);
       await attach(post.id, final.id, "final", i);
       finals.push(final);
@@ -241,7 +260,7 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
     let anyStock = false, anyAi = false;
     for (let i = 0; i < scenes.length; i++) {
       const sc = scenes[i];
-      const text = { headline: sc.headline, subtext: sc.subtext || undefined, cta: i === scenes.length - 1 ? copy.cta : undefined, label: i === 0 ? label : undefined };
+      const text = { headline: sc.headline, subtext: sc.subtext || undefined, cta: i === scenes.length - 1 ? copy.cta : undefined, label: i === 0 ? label : undefined, look };
       const clip = await stockClip(post, sc.visualPrompt || copy.visualPrompt, durations[i], seed + i, exclude);
       if (clip) {
         anyStock = true;
@@ -261,7 +280,7 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
     const video = await saveMedia({
       data: reel.data, mimeType: "video/mp4", origin: "RENDERED_CREATIVE", title: `Reel: ${post.title}`.slice(0, 200), durationSec: reel.durationSec, width: 1080, height: 1920,
       description: anyStock || anyAi ? `Uses ${[anyStock ? "licensed stock footage/photos" : "", anyAi ? "AI-generated images" : ""].filter(Boolean).join(" and ")} as representative visuals.` : undefined,
-      tags: [post.category.toLowerCase(), "final", "reel"],
+      tags: [post.category.toLowerCase(), "final", "reel", `look:${look.layout}`],
     });
     await attach(post.id, video.id, "final", 0);
     const cover = await saveMedia({ data: await videoCover(reel.data, 1), mimeType: "image/jpeg", origin: "RENDERED_CREATIVE", title: `Reel cover: ${post.title}`.slice(0, 200) });

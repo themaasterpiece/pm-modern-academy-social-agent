@@ -49,38 +49,41 @@ const CATEGORY_MOOD: Record<ContentCategory, string> = {
   BRAND: "confident, clean and premium",
 };
 
+// Every query names India: stock libraries otherwise return mostly Western or East Asian pictures.
+// Results are also filtered by their tags (stock.ts, indianOnly), so a query only needs to find candidates.
 const CATEGORY_QUERY: Record<ContentCategory, string[]> = {
-  ACADEMIC: ["indian students classroom", "students studying notebook", "school classroom"],
-  SCHOOL_LIFE: ["indian school children", "school children playing", "school campus"],
-  PARENT_TRUST: ["indian teacher student", "teacher helping student", "school teacher"],
-  ADMISSIONS: ["indian school children", "school bag books", "school building"],
-  PARENT_EDUCATION: ["indian family child", "parent child reading", "child homework"],
-  ACHIEVEMENT: ["school trophy", "student medal", "celebration confetti"],
-  LOCAL: ["bihar india", "indian town street", "india village school"],
-  BRAND: ["school books pencils", "school classroom", "school building"],
+  ACADEMIC: ["indian students classroom", "india school students studying", "indian school girl writing"],
+  SCHOOL_LIFE: ["indian school children", "india school uniform children", "indian children playing"],
+  PARENT_TRUST: ["indian teacher student", "india teacher classroom", "indian school teacher"],
+  ADMISSIONS: ["indian school children", "india school uniform", "indian school building"],
+  PARENT_EDUCATION: ["indian mother child", "indian family child reading", "india child homework"],
+  ACHIEVEMENT: ["indian student trophy", "india school prize", "indian students celebrating"],
+  LOCAL: ["bihar india", "gaya bihar", "india village school"],
+  BRAND: ["indian school children", "india school classroom", "indian students books"],
 };
 
 /** Ordered keyword → stock query rules (first matches win). */
 const QUERY_RULES: [RegExp, string][] = [
-  [/chemistry|lab coat|laboratory|\blab\b/i, "students science laboratory"],
-  [/experiment|science/i, "students science experiment"],
-  [/solar system|planet|astronom/i, "solar system model"],
-  [/math|board|blackboard|chalk/i, "teacher blackboard classroom"],
-  [/library|shelves/i, "school library books"],
-  [/read(ing)?|book/i, "child reading book"],
-  [/paint|draw|art room|colour|color/i, "children painting art class"],
-  [/music|danc|stage/i, "children dance performance"],
-  [/playground|sport|running|play|cricket|football/i, "children playing outdoors"],
-  [/assembly|courtyard|rows/i, "school assembly india"],
-  [/tiffin|lunch|meal|food/i, "indian lunch box"],
+  [/chemistry|lab coat|laboratory|\blab\b/i, "indian students science lab"],
+  [/experiment|science/i, "indian students science"],
+  [/solar system|planet|astronom/i, "indian children science model"],
+  [/math|board|blackboard|chalk/i, "india classroom blackboard"],
+  [/library|shelves/i, "indian students library"],
+  [/read(ing)?|book/i, "indian child reading book"],
+  [/paint|draw|art room|colour|color/i, "indian children drawing"],
+  [/music|danc|stage/i, "indian children dance"],
+  [/cricket/i, "indian children cricket"],
+  [/playground|sport|running|play|football/i, "indian children playing"],
+  [/assembly|courtyard|rows/i, "india school assembly"],
+  [/tiffin|lunch|meal|food/i, "indian tiffin lunch box"],
   [/market/i, "indian market father daughter"],
-  [/study|desk|lamp|homework|revis/i, "student studying desk"],
+  [/study|desk|lamp|homework|revis/i, "indian student studying"],
   [/mother|father|parent|family/i, "indian parent child"],
-  [/gate|safety|guiding/i, "school children walking"],
-  [/teacher.*(help|individual)|individual/i, "teacher helping student"],
-  [/meeting|ptm/i, "parent teacher meeting"],
+  [/gate|safety|guiding/i, "indian school children walking"],
+  [/teacher.*(help|individual)|individual/i, "indian teacher helping student"],
+  [/meeting|ptm/i, "indian parents teacher"],
   [/festival|diya|rangoli|holi|diwali|chhath/i, "indian festival diya"],
-  [/present(ing)?|speak/i, "student presentation classroom"],
+  [/present(ing)?|speak/i, "indian student speaking"],
 ];
 
 const COLOUR_NAMES: [string, [number, number, number]][] = [
@@ -115,7 +118,7 @@ function softenSubject(scene: string): string {
 const NEGATIVE =
   "text, letters, words, numbers, captions, logos, watermarks, signage, posters with writing, floating icons, holograms, glowing brains, lightbulbs, " +
   "plastic skin, waxy faces, extra fingers, distorted hands, crossed eyes, uncanny faces, close-up portraits of children, posed stock smiles, " +
-  "oversaturated colours, HDR, cartoon, 3D render, illustration, Western classroom, snow, studio backdrop, blurry, low resolution";
+  "oversaturated colours, HDR, cartoon, 3D render, illustration, Western classroom, European or East Asian people, snow, studio backdrop, blurry, low resolution";
 
 export function artDirection(input: {
   scene: string;
@@ -144,7 +147,7 @@ export function artDirection(input: {
     `${shot}, ${light}, natural true-to-life colours, gentle contrast, subtle film grain, authentic textures`,
     `mood: ${mood}`,
     people
-      ? "children appear naturally — seen from behind, side-on, or softly out of focus, or shown through their hands and work; no child faces in sharp close-up; neat Indian school uniforms; real proportions"
+      ? "all people are Indian (South Asian, brown skin, black hair), the way a real school in Bihar looks; children appear naturally — seen from behind, side-on, or softly out of focus, or shown through their hands and work; no child faces in sharp close-up; neat Indian school uniforms (shirt with tie or salwar-kurta, two plaits with ribbons for girls); real proportions"
       : "",
     `small, natural touches of ${accent} in uniforms, props or decor (no logos)`,
     space,

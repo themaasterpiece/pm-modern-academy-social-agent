@@ -1,4 +1,5 @@
 import { esc, fontFamily, readableOn, rgba, SHADOW_DEF, textBlock } from "./svg.js";
+import { cardColours, DEFAULT_LOOK, headFont, photoLayoutSvg, type Look } from "./looks.js";
 
 export interface BrandContext {
   primary: string;
@@ -30,6 +31,8 @@ export interface TemplateData {
   swipeHint?: boolean;
   /** Small corner note on photo backgrounds, e.g. "Representative image" for AI or stock pictures. */
   imageNote?: string;
+  /** Design variation (layout, type, colour, CTA style). Defaults to the classic look. */
+  look?: Look;
 }
 
 export type TemplateName =
@@ -134,12 +137,30 @@ function pattern(s: Size, b: BrandContext): string {
     <path d="M0 ${s.height * 0.62} Q ${s.width * 0.5} ${s.height * 0.52} ${s.width} ${s.height * 0.66} L ${s.width} ${s.height} L 0 ${s.height} Z" fill="${rgba("#FFFFFF", 0.05)}"/>`;
 }
 
+/** Background decoration for text cards; varies with the post's look so cards don't all match. */
+function cardPattern(s: Size, b: BrandContext, layout: string, dark: boolean): string {
+  const soft = dark ? rgba("#FFFFFF", 0.06) : rgba(b.primary, 0.06);
+  switch (layout) {
+    case "top":
+    case "side": // dotted grid
+      return Array.from({ length: 8 }, (_, r) => Array.from({ length: 6 }, (_, c2) => `<circle cx="${s.width - 330 + c2 * 52}" cy="${s.height - 520 + r * 52}" r="5" fill="${rgba(b.secondary, dark ? 0.35 : 0.5)}"/>`).join("")).join("");
+    case "panel":
+    case "card": // corner block and thin frame
+      return `<rect x="${s.width - 260}" y="0" width="260" height="260" fill="${rgba(b.secondary, dark ? 0.18 : 0.3)}"/>
+        <rect x="36" y="36" width="${s.width - 72}" height="${s.height - 72}" fill="none" stroke="${soft}" stroke-width="3"/>`;
+    case "centered": // diagonal stripes
+      return Array.from({ length: 7 }, (_, i) => `<rect x="${s.width - 120 + i * 40}" y="-40" width="14" height="${s.height * 0.5}" fill="${rgba(b.secondary, 0.22)}" transform="rotate(30 ${s.width} 0)"/>`).join("");
+    default:
+      return pattern(s, b);
+  }
+}
+
 /** Small, legible corner note (top-right) for AI-generated or stock backgrounds. */
-export function imageNoteSvg(note: string, s: Size, b: BrandContext): string {
+export function imageNoteSvg(note: string, s: Size, b: BrandContext, corner: "tr" | "tl" | "br" = "tr"): string {
   const size = 20;
   const w = Math.round(note.length * size * 0.55 + 28);
-  const x = s.width - M - w + 20;
-  const y = s.height >= 1900 ? 232 : 40;
+  const x = corner === "tl" ? M - 20 : s.width - M - w + 20;
+  const y = corner === "br" ? s.height - (s.height >= 1900 ? 330 : 40) - 30 : s.height >= 1900 ? 232 : 40;
   return `<g><rect x="${x}" y="${y}" rx="15" width="${w}" height="30" fill="${rgba("#000000", 0.38)}"/>
     <text x="${x + w / 2}" y="${y + 21}" text-anchor="middle" font-family="${fontFamily(note, b.latinFont, b.hindiFont)}" font-size="${size}" font-weight="500" fill="#FFFFFF" fill-opacity="0.92">${esc(note)}</text></g>`;
 }
@@ -152,70 +173,56 @@ export function renderTemplateSvg(name: TemplateName, s: Size, d: TemplateData, 
     case "photo_headline":
     case "carousel_cover":
     case "story": {
-      const isStory = name === "story" || s.height >= 1900;
-      const safeBottom = isStory ? 340 : 110;
-      let body = `<rect y="${s.height * 0.35}" width="${s.width}" height="${s.height * 0.65}" fill="url(#fadeBottom)"/>`;
-      body += wordmark(b, M, isStory ? 220 : M, true);
-      if (d.label) body += badge(d.label, M, isStory ? 300 : M + 84, b);
-      // Bottom-up layout
-      let y = s.height - safeBottom - 20;
-      const blocks: string[] = [];
-      if (d.cta || (name === "carousel_cover" && d.swipeHint)) {
-        const cta = ctaPill(name === "carousel_cover" && d.swipeHint ? "Swipe to read  →" : d.cta!, M, y - 76, b);
-        y -= cta.h + 28;
-        blocks.push(cta.svg);
-      }
-      if (d.subtext) {
-        const sub = textBlock({ text: d.subtext, x: M, y: 0, maxWidth: W, maxLines: 3, maxSize: 38, minSize: 26, color: "#FFFFFF", weight: 500, shadow: true, family: fam(d.subtext) });
-        y -= sub.height;
-        blocks.push(sub.svg.replace(/ y="(\d+(\.\d+)?)"/, ` y="${y + sub.size}"`).replace(/<tspan x/g, "<tspan x"));
-        y -= 18;
-      }
-      const head = textBlock({ text: d.headline, x: M, y: 0, maxWidth: W, maxLines: 4, maxSize: isStory ? 92 : 84, minSize: 48, color: "#FFFFFF", weight: 800, lineHeight: 1.12, shadow: true, family: fam(d.headline) });
-      y -= head.height;
-      blocks.push(head.svg.replace(/ y="(\d+(\.\d+)?)"/, ` y="${y + head.size}"`));
-      body += blocks.join("");
-      if (!isStory) body += contactStrip(b, s, true);
-      else body += `<text x="${s.width / 2}" y="${s.height - 250}" text-anchor="middle" font-family="${fam(b.schoolName)}" font-size="30" font-weight="600" fill="#FFFFFF" filter="url(#shadow)">${esc([b.phone, b.website?.replace(/^https?:\/\//, "")].filter(Boolean).join("  •  ") || b.schoolName)}</text>`;
-      return wrapSvg(s, b, body);
+      const look = d.look ?? DEFAULT_LOOK;
+      return wrapSvg(s, b, photoLayoutSvg(s, d, b, look, { swipe: name === "carousel_cover" && d.swipeHint }));
     }
     case "tip_card":
     case "carousel_content": {
-      let body = `<rect width="${s.width}" height="${s.height}" fill="url(#brandGrad)"/>${pattern(s, b)}`;
-      body += wordmark(b, M, M, true);
+      const look = d.look ?? DEFAULT_LOOK;
+      const cc = cardColours(look.tone, b);
+      const hf = headFont(look, d.headline, b);
+      const headline = hf.upper ? d.headline.toUpperCase() : d.headline;
+      let body = `<defs><linearGradient id="cardGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${cc.bg}"/><stop offset="1" stop-color="${cc.bg2}"/></linearGradient></defs>
+        <rect width="${s.width}" height="${s.height}" fill="url(#cardGrad)"/>${cardPattern(s, b, look.layout, cc.dark)}`;
+      body += wordmark(b, M, M, cc.dark);
       let y = M + 120;
       if (name === "carousel_content" && d.slideNumber) {
-        body += `<text x="${M}" y="${y + 120}" font-family="Noto Sans" font-size="150" font-weight="800" fill="${b.secondary}">${String(d.slideNumber).padStart(2, "0")}</text>`;
+        body += `<text x="${M}" y="${y + 120}" font-family="'Noto Serif Display', serif" font-size="150" font-weight="700" fill="${cc.accent}">${String(d.slideNumber).padStart(2, "0")}</text>`;
         y += 170;
       } else if (d.label) {
-        body += badge(d.label, M, y, b);
-        y += 80;
+        body += `<text x="${M}" y="${y + 26}" font-family="${fontFamily(d.label, b.latinFont, b.hindiFont)}" font-size="24" font-weight="700" letter-spacing="4" fill="${cc.accent}">${esc(/[ऀ-ॿ]/.test(d.label) ? d.label : d.label.toUpperCase())}</text>
+          <rect x="${M}" y="${y + 46}" width="90" height="6" fill="${cc.accent}"/>`;
+        y += 84;
       }
-      const head = textBlock({ text: d.headline, x: M, y, maxWidth: W, maxLines: 4, maxSize: 76, minSize: 46, color: "#FFFFFF", weight: 800, lineHeight: 1.12, family: fam(d.headline) });
+      const head = textBlock({ text: headline, x: M, y, maxWidth: W, maxLines: 4, maxSize: Math.round(76 * look.scale), minSize: 46, color: cc.fg, weight: hf.weight, lineHeight: 1.12, family: hf.family });
       body += head.svg;
       y += head.height + 30;
       if (d.subtext) {
-        const sub = textBlock({ text: d.subtext, x: M, y, maxWidth: W, maxLines: 5, maxSize: 40, minSize: 28, color: rgba("#FFFFFF", 0.92), weight: 400, lineHeight: 1.35, family: fam(d.subtext) });
+        const sub = textBlock({ text: d.subtext, x: M, y, maxWidth: W, maxLines: 5, maxSize: 40, minSize: 28, color: cc.muted, weight: 400, lineHeight: 1.35, family: fam(d.subtext) });
         body += sub.svg;
         y += sub.height + 24;
       }
       for (const bullet of (d.bullets ?? []).slice(0, 4)) {
-        body += `<circle cx="${M + 14}" cy="${y + 24}" r="10" fill="${b.secondary}"/>`;
-        const bl = textBlock({ text: bullet, x: M + 46, y, maxWidth: W - 46, maxLines: 2, maxSize: 36, minSize: 26, color: "#FFFFFF", weight: 500, lineHeight: 1.3, family: fam(bullet) });
+        body += `<rect x="${M + 4}" y="${y + 16}" width="18" height="18" rx="${look.type === "serif" ? 9 : 3}" fill="${cc.accent}"/>`;
+        const bl = textBlock({ text: bullet, x: M + 46, y, maxWidth: W - 46, maxLines: 2, maxSize: 36, minSize: 26, color: cc.fg, weight: 500, lineHeight: 1.3, family: fam(bullet) });
         body += bl.svg;
         y += bl.height + 18;
       }
-      if (name === "tip_card" && d.cta) body += ctaPill(d.cta, M, Math.min(y + 16, s.height - 260), b).svg;
+      if (name === "tip_card" && d.cta) body += ctaPill(d.cta, M, Math.min(y + 16, s.height - 260), { ...b, secondary: cc.accent }).svg;
       if (d.slideTotal && d.slideNumber) {
-        body += `<text x="${s.width - M}" y="${s.height - 110}" text-anchor="end" font-family="Noto Sans" font-size="28" fill="${rgba("#FFFFFF", 0.8)}">${d.slideNumber}/${d.slideTotal}  →</text>`;
+        body += `<text x="${s.width - M}" y="${s.height - 110}" text-anchor="end" font-family="Noto Sans" font-size="28" fill="${cc.muted}">${d.slideNumber}/${d.slideTotal}  →</text>`;
       }
-      body += contactStrip(b, s, true);
+      body += contactStrip(b, s, cc.dark);
       return wrapSvg(s, b, body);
     }
     case "carousel_end": {
-      let body = `<rect width="${s.width}" height="${s.height}" fill="${b.background}"/>
-        <rect x="0" y="0" width="${s.width}" height="${s.height * 0.42}" fill="url(#brandGrad)"/>${wordmark(b, M, M, true)}`;
-      const head = textBlock({ text: d.headline, x: s.width / 2, y: s.height * 0.16, maxWidth: W, maxLines: 3, maxSize: 72, minSize: 44, color: "#FFFFFF", weight: 800, anchor: "middle", family: fam(d.headline) });
+      const look = d.look ?? DEFAULT_LOOK;
+      const cc = cardColours(look.tone === "warm" ? "brand" : look.tone, b);
+      const hf = headFont(look, d.headline, b);
+      let body = `<rect width="${s.width}" height="${s.height}" fill="${look.tone === "warm" ? "#FBF5EA" : b.background}"/>
+        <rect x="0" y="0" width="${s.width}" height="${s.height * 0.42}" fill="${cc.bg}"/>
+        <rect x="0" y="${s.height * 0.42}" width="${s.width}" height="10" fill="${b.secondary}"/>${wordmark(b, M, M, true)}`;
+      const head = textBlock({ text: hf.upper ? d.headline.toUpperCase() : d.headline, x: s.width / 2, y: s.height * 0.16, maxWidth: W, maxLines: 3, maxSize: 72, minSize: 44, color: "#FFFFFF", weight: hf.weight, anchor: "middle", family: hf.family });
       body += head.svg;
       let y = s.height * 0.5;
       if (d.subtext) {
