@@ -158,7 +158,7 @@ function PostCard({ post, highlight, onDone }: { post: any; highlight: boolean; 
           {post.admissionCampaignId && <span className="rounded bg-red-50 px-1.5 text-red-800 normal-case">🎓 Admission campaign</span>}
         </div>
         <h2 className="mt-0.5 text-base font-semibold text-slate-900">{post.title}</h2>
-        <p className="text-sm text-slate-600">Goes out {fmtIst(post.scheduledAt, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} on {(post.platforms ?? []).map((p: string) => PLATFORM_LABEL[p]).join(" & ")}</p>
+        <p className="text-sm text-slate-600">{post.status === "PENDING_APPROVAL" ? "Approve before " : "Goes out "}{fmtIst(post.scheduledAt, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} on {(post.platforms ?? []).map((p: string) => PLATFORM_LABEL[p]).join(" & ")}</p>
       </div>
       <Swipe post={post} />
       <div className="px-4 py-3">
@@ -207,7 +207,8 @@ function PostCard({ post, highlight, onDone }: { post: any; highlight: boolean; 
 
 export function Mobile() {
   const { me, logout } = useAuth();
-  const focus = useMemo(() => new URLSearchParams(window.location.search).get("post"), []);
+  const params = useMemo(() => new URLSearchParams(window.location.search), []);
+  const dayKey = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const q = useApi<any>("/api/posts?status=PENDING_APPROVAL,GENERATING&take=60", { refreshMs: 20000 });
   const [gone, setGone] = useState<Record<string, string>>({});
   const items = (q.data?.items ?? []).filter((p: any) => !gone[p.id]);
@@ -233,7 +234,10 @@ export function Mobile() {
             <p className="mt-1 text-sm">Nothing is waiting for approval. You’ll get an alert when the next post is ready.</p>
           </div>
         )}
-        {items.map((p: any) => <PostCard key={`${p.id}:${p.version}`} post={p} highlight={p.id === focus} onDone={done} />)}
+        {items.map((p: any) => {
+          const focusId = params.get("post") ?? (params.get("day") ? items.find((x: any) => x.scheduledAt && dayKey(x.scheduledAt) === params.get("day"))?.id : null);
+          return <PostCard key={`${p.id}:${p.version}`} post={p} highlight={p.id === focusId} onDone={done} />;
+        })}
         {Object.keys(gone).length > 0 && <p className="flex items-center justify-center gap-1.5 text-xs text-slate-500"><Send className="size-3.5" /> {Object.keys(gone).length} handled on this phone</p>}
         <p className="pt-2 text-center text-xs text-slate-400">Signed in as {me?.user.name}. Full dashboard: open this site on a computer.</p>
       </main>

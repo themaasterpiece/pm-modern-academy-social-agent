@@ -7,11 +7,12 @@ import { dailySummary, enquiryTrends, weeklyReview } from "../analytics/review.j
 import { refreshCompetitors } from "../research/competitors.js";
 import { checkTokenHealth } from "../meta/oauth.js";
 import { enqueueGenerate } from "./queues.js";
+import { draftsDueForGeneration, sweepApprovals } from "../content/approvalDay.js";
 
 /** Default automation rules (cron in Asia/Kolkata). Admin can enable/disable and change schedules. */
 export const DEFAULT_RULES = [
   { key: "plan_calendar", name: "Plan content calendar", cron: "30 0 * * *", description: "Creates calendar slots and draft posts for the planning horizon from posting rules, festivals and campaigns." },
-  { key: "generate_ahead", name: "Generate content ahead of time", cron: "*/15 * * * *", description: "Generates captions and creatives for posts due within the generate-ahead window, retrying failures with fallbacks." },
+  { key: "generate_ahead", name: "Generate content ahead of time", cron: "*/15 * * * *", description: "Writes all of a day's posts together once that day's first post is within the generate-ahead window and sends them for approval as one bundle. Reminds 2 hours before each post and skips posts not approved in time." },
   { key: "token_check", name: "Meta token & permission check", cron: "0 6 * * *", description: "Validates Facebook/Instagram tokens, refreshes long-lived tokens and alerts before expiry." },
   { key: "analytics_ingest", name: "Analytics ingestion", cron: "15 */6 * * *", description: "Pulls post and account insights and stores daily snapshots." },
   { key: "monthly_rollup", name: "Monthly analytics snapshot", cron: "0 2 1 * *", description: "Stores monthly snapshots from daily data (history is never deleted)." },
@@ -32,11 +33,8 @@ export async function ensureAutomationRules() {
 /** Generate posts whose slot is within the generate-ahead window (and retry failed ones up to 3 times). */
 export async function generateAhead(): Promise<number> {
   const s = await getSettings();
-  const until = new Date(Date.now() + s.generateAheadHours * 3600_000);
-  const posts = await prisma.contentPost.findMany({
-    where: { scheduledAt: { lte: until, gte: new Date(Date.now() + 5 * 60_000) }, OR: [{ status: "DRAFT" }, { status: "FAILED", generationAttempts: { lt: 3 }, publishingJobs: { none: {} } }] },
-    take: 10, orderBy: { scheduledAt: "asc" },
-  });
+  await sweepApprovals();
+  const posts = await draftsDueForGeneration(s.generateAheadHours);
   for (const p of posts) {
     await prisma.contentPost.update({ where: { id: p.id }, data: { status: "GENERATING" } });
     await enqueueGenerate(p.id);

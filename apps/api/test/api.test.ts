@@ -1,3 +1,5 @@
+import { DateTime } from "luxon";
+import { draftsDueForGeneration, notifyDayIfReady, sweepApprovals } from "../src/content/approvalDay.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import sharp from "sharp";
 import { prisma } from "../src/lib/db.js";
@@ -303,6 +305,44 @@ describe("phone approvals", () => {
     const list = (await api(owner).get("/api/notification-channels")).json().channels.filter((c: { kind: string }) => c.kind === "whatsapp");
     expect(list.map((c: { label: string }) => c.label)).toEqual(expect.arrayContaining(["Ravi", "Principal"]));
     for (const c of [a.json(), b.json()]) await api(owner).del(`/api/notification-channels/${c.id}`);
+  });
+});
+
+describe("approval days", () => {
+  const mk = (title: string, at: Date, status: "DRAFT" | "PENDING_APPROVAL" = "DRAFT") =>
+    prisma.contentPost.create({ data: { title, category: "PARENT_EDUCATION", format: "IMAGE", platforms: ["FACEBOOK"], status, scheduledAt: at } });
+  const day = DateTime.now().setZone("Asia/Kolkata").plus({ days: 9 }).startOf("day");
+
+  it("writes all of a day's posts once that day's first post is in the window", async () => {
+    const a = await mk("Morning", day.set({ hour: 7, minute: 30 }).toJSDate());
+    const b = await mk("Evening", day.set({ hour: 19 }).toJSDate());
+    const hours = (a.scheduledAt!.getTime() - Date.now()) / 3600_000;
+    const ids = async (h: number) => (await draftsDueForGeneration(h, 500)).map((p) => p.id).filter((id) => [a.id, b.id].includes(id));
+    expect(await ids(hours - 1)).toEqual([]);
+    expect((await ids(hours + 1)).sort()).toEqual([a.id, b.id].sort());
+  });
+
+  it("sends one alert for the day when its posts are ready, then single alerts after", async () => {
+    const d2 = day.plus({ days: 1 });
+    const a = await mk("Tiffin", d2.set({ hour: 7, minute: 30 }).toJSDate(), "PENDING_APPROVAL");
+    const b = await mk("Reel", d2.set({ hour: 13, minute: 30 }).toJSDate(), "PENDING_APPROVAL");
+    expect(await notifyDayIfReady(b.id)).toBe(true);
+    const n = await prisma.notification.findUnique({ where: { dedupeKey: `day:${d2.toISODate()}` } });
+    expect(n!.title).toMatch(/2 ready/);
+    expect(n!.body).toContain("7:30 AM");
+    expect(await notifyDayIfReady(a.id)).toBe(false);
+  });
+
+  it("skips a post not approved by its time and reminds 2 hours before", async () => {
+    const late = await mk("Missed", new Date(Date.now() - 60_000), "PENDING_APPROVAL");
+    const soon = await mk("Soon", new Date(Date.now() + 90 * 60_000), "PENDING_APPROVAL");
+    await sweepApprovals();
+    const l = await prisma.contentPost.findUniqueOrThrow({ where: { id: late.id } });
+    expect(l.status).toBe("CANCELLED");
+    expect(l.rejectionReason).toMatch(/not approved before/);
+    expect((await prisma.contentPost.findUniqueOrThrow({ where: { id: soon.id } })).status).toBe("PENDING_APPROVAL");
+    expect(await prisma.notification.findUnique({ where: { dedupeKey: `remind:${soon.id}` } })).not.toBeNull();
+    await prisma.contentPost.update({ where: { id: soon.id }, data: { status: "CANCELLED" } });
   });
 });
 

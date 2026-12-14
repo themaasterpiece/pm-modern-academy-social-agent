@@ -24,6 +24,7 @@ import { checkPost } from "./safety.js";
 import { CATEGORY_LABEL } from "./topics.js";
 import { schedulePublishing } from "../scheduler/schedule.js";
 import { snapshotVersion } from "./versions.js";
+import { notifyDayIfReady } from "./approvalDay.js";
 
 function pickLanguage(seed: string, mix: { en: number; hi: number; hinglish: number }): "en" | "hi" | "hinglish" {
   let h = 0;
@@ -421,8 +422,8 @@ export async function generatePost(postId: string, opts: { userId?: string; rege
     await snapshotVersion(post.id, "ai", opts.regenerate ? "regenerated" : "generated", opts.userId);
     await recordHashtagUse(igTags);
     if (!needsApproval) post = await schedulePublishing(post.id);
-    else {
-      // Phone alert (and in-app notification): tapping it opens the approval screen at this post.
+    else if (!(await notifyDayIfReady(post.id))) {
+      // Single-post alert (the day's bundle already went out, e.g. after Regenerate) (and in-app notification): tapping it opens the approval screen at this post.
       const thumb = mediaRows.find((m) => m.role === "cover") ?? mediaRows.find((m) => m.role === "final" && m.media.mimeType.startsWith("image/"));
       const when = post.scheduledAt ? ` · goes out ${toIst(post.scheduledAt).toFormat("ccc d LLL, h:mm a")}` : "";
       const flagged = safety.status !== "passed";
