@@ -292,6 +292,18 @@ describe("phone approvals", () => {
     const n = await prisma.notification.findFirst({ where: { event: "approval_needed", dedupeKey: { startsWith: `ready:${p.id}:` } } });
     expect((n!.data as { url: string }).url).toBe(`/m?post=${p.id}`);
   });
+
+  it("keeps a list of WhatsApp numbers with names, normalised to +91, without duplicates", async () => {
+    const a = await api(owner).post("/api/notification-channels", { kind: "whatsapp", target: "91995 59199", label: "Ravi", events: ["approval_needed"] });
+    expect(a.statusCode).toBe(200);
+    expect(a.json().target).toBe("+919199559199");
+    const b = await api(owner).post("/api/notification-channels", { kind: "whatsapp", target: "+91-94302-17310", label: "Principal" });
+    expect(b.json().target).toBe("+919430217310");
+    expect((await api(owner).post("/api/notification-channels", { kind: "whatsapp", target: "9199559199" })).statusCode).toBe(400);
+    const list = (await api(owner).get("/api/notification-channels")).json().channels.filter((c: { kind: string }) => c.kind === "whatsapp");
+    expect(list.map((c: { label: string }) => c.label)).toEqual(expect.arrayContaining(["Ravi", "Principal"]));
+    for (const c of [a.json(), b.json()]) await api(owner).del(`/api/notification-channels/${c.id}`);
+  });
 });
 
 describe("admissions", () => {

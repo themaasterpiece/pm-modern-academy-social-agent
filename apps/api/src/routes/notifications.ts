@@ -15,7 +15,16 @@ const channelBody = z.object({
   target: z.string().trim().min(3).max(200),
   events: z.array(z.enum(NOTIFY_EVENTS as [string, ...string[]])).default([]),
   enabled: z.boolean().default(true),
+  label: z.string().trim().max(60).nullish(),
 });
+
+/** "9199559199", "91 99555 99199" and "+91-9199559199" all become "+919199559199". */
+export function normalizePhone(raw: string): string {
+  const d = raw.replace(/[^\d+]/g, "").replace(/^\+/, "");
+  if (/^\d{10}$/.test(d)) return `+91${d}`;
+  if (/^0\d{10}$/.test(d)) return `+91${d.slice(1)}`;
+  return `+${d}`;
+}
 
 function validateTarget(kind: string, target: string) {
   if (kind === "email" && !z.string().email().safeParse(target).success) throw badRequest("Enter a valid email address");
@@ -99,7 +108,9 @@ export async function notificationRoutes(app: FastifyInstance) {
 
   app.post("/notification-channels", { preHandler: requireAuth("settings:edit") }, async (req) => {
     const b = parse(channelBody, req.body);
+    if (b.kind === "whatsapp") b.target = normalizePhone(b.target);
     validateTarget(b.kind, b.target);
+    if (b.kind === "whatsapp" && (await prisma.notificationChannel.findFirst({ where: { kind: "whatsapp", target: b.target } }))) throw badRequest("That number is already on the list");
     const ch = await prisma.notificationChannel.create({ data: b });
     await audit({ userId: req.user!.id, action: "notification_channel.created", entityType: "notification_channel", entityId: ch.id, details: { kind: b.kind } });
     return ch;
@@ -109,6 +120,7 @@ export async function notificationRoutes(app: FastifyInstance) {
     const { id } = parse(idParam, req.params);
     const b = parse(channelBody.partial(), req.body);
     const existing = await prisma.notificationChannel.findUniqueOrThrow({ where: { id } });
+    if (b.target && (b.kind ?? existing.kind) === "whatsapp") b.target = normalizePhone(b.target);
     validateTarget(b.kind ?? existing.kind, b.target ?? existing.target);
     const ch = await prisma.notificationChannel.update({ where: { id }, data: b });
     await audit({ userId: req.user!.id, action: "notification_channel.updated", entityType: "notification_channel", entityId: id });

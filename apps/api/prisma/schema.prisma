@@ -750,6 +750,7 @@ model NotificationChannel {
   id        String   @id @default(cuid())
   kind      String // email | whatsapp | in_app
   target    String // email address / phone
+  label     String? // who this is, e.g. "Principal"
   events    String[] // daily_summary, publish_failed, token_expiry, ai_failure, competitor_report, weekly_report, enquiry_trends, monthly_strategy
   enabled   Boolean  @default(true)
   createdAt DateTime @default(now()) @db.Timestamptz(3)

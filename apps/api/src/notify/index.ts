@@ -64,18 +64,15 @@ export async function notify(n: NotifyInput): Promise<string | null> {
       data: { event: n.event, severity: n.severity ?? "info", title: n.title, body: n.body, data: (n.data ?? undefined) as object | undefined, dedupeKey: n.dedupeKey },
     });
     const channels = await prisma.notificationChannel.findMany({ where: { enabled: true, kind: { not: "in_app" } } });
-    const delivered: { kind: string; target: string; status: string; error?: string }[] = [];
-    for (const ch of channels) {
-      if (ch.events.length && !ch.events.includes(n.event)) continue;
-      const sender = senders[ch.kind];
-      if (!sender) continue;
-      try {
-        await sender.send(ch.target, n);
-        delivered.push({ kind: ch.kind, target: ch.target, status: "sent" });
-      } catch (err) {
-        delivered.push({ kind: ch.kind, target: ch.target, status: "failed", error: (err as Error).message });
-      }
-    }
+    // Send to every channel at once, so one slow number (WAHA can take 45 s) doesn't hold up the others.
+    const targets = channels.filter((ch) => (!ch.events.length || ch.events.includes(n.event)) && senders[ch.kind]);
+    const results = await Promise.allSettled(targets.map((ch) => senders[ch.kind]!.send(ch.target, n)));
+    const delivered: { kind: string; target: string; status: string; error?: string }[] = results.map((r, i) => ({
+      kind: targets[i].kind,
+      target: targets[i].label ? `${targets[i].label} (${targets[i].kind === "push" ? "phone" : targets[i].target})` : targets[i].kind === "push" ? "phone" : targets[i].target,
+      status: r.status === "fulfilled" ? "sent" : "failed",
+      ...(r.status === "rejected" ? { error: (r.reason as Error)?.message ?? String(r.reason) } : {}),
+    }));
     if (delivered.length) await prisma.notification.update({ where: { id: row.id }, data: { deliveredChannels: delivered } });
     return row.id;
   } catch (err) {
