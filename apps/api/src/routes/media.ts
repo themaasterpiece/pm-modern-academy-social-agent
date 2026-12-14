@@ -2,7 +2,7 @@ import { notify } from "../notify/index.js";
 import sharp from "sharp";
 import type { FastifyInstance } from "fastify";
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { badRequest, notFound } from "../lib/errors.js";
@@ -152,6 +152,21 @@ export async function publicMediaRoutes(app: FastifyInstance) {
   };
   app.get("/media/p/:file", handler);
 
+  /** Wide (1200×628) or square (1080×1080) version of a creative for Facebook link cards. */
+  app.get("/media/sc/:file", async (req, reply) => {
+    const m = (req.params as { file: string }).file.match(/^([A-Za-z0-9_-]+)-(wide|square)\.jpg$/);
+    if (!m) throw notFound("Media");
+    const asset = await prisma.mediaAsset.findUnique({ where: { publicToken: m[1] } });
+    if (!asset || !asset.mimeType.startsWith("image/")) throw notFound("Media");
+    const [w, h] = m[2] === "square" ? [1080, 1080] : [1200, 628];
+    const src = await readFile(absPath(asset.storageKey));
+    const bg = await sharp(src).resize(Math.round(w / 8), Math.round(h / 8), { fit: "cover" }).blur(3).modulate({ brightness: 0.7 }).resize(w, h).toBuffer();
+    const fg = await sharp(src).resize(w, h, { fit: "inside" }).toBuffer();
+    const out = await sharp(bg).composite([{ input: fg, gravity: "center" }]).jpeg({ quality: 88 }).toBuffer();
+    reply.header("content-type", "image/jpeg").header("cache-control", "public, max-age=86400").header("x-robots-tag", "noindex");
+    return reply.send(out);
+  });
+
   /**
    * Share card for Facebook posts with a WhatsApp button: Facebook reads this page's Open Graph tags to show the
    * post's own picture, while the button (and a tap on the picture) opens WhatsApp. People rarely land here.
@@ -164,7 +179,11 @@ export async function publicMediaRoutes(app: FastifyInstance) {
     const esc = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
     const title = esc((q.t ?? asset.title ?? "PM Modern Academy").slice(0, 120));
     const desc = esc((q.d ?? "").slice(0, 300));
-    const img = publicUrl(asset);
+    // Facebook crops link pictures: a wide card for single posts, a square one for carousel cards. The whole
+    // creative is fitted in, over a soft blurred copy of itself, so nothing (name, contact row) is cut off.
+    const shape = (req.query as { f?: string }).f === "square" ? "square" : "wide";
+    const img = `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/media/sc/${asset.publicToken}-${shape}.jpg`;
+    const [ogW, ogH] = shape === "square" ? [1080, 1080] : [1200, 628];
     const school = await prisma.schoolProfile.findFirst();
     const wa = (school?.whatsapp ?? "").replace(/\D/g, "");
     const waUrl = wa ? `https://wa.me/${wa.length === 10 ? `91${wa}` : wa}?text=Hi` : "";
@@ -172,8 +191,8 @@ export async function publicMediaRoutes(app: FastifyInstance) {
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title}</title>
 <meta property="og:type" content="website"><meta property="og:title" content="${title}"><meta property="og:description" content="${desc}">
-<meta property="og:image" content="${img}"><meta property="og:image:width" content="${asset.width ?? 1080}"><meta property="og:image:height" content="${asset.height ?? 1350}">
+<meta property="og:image" content="${img}"><meta property="og:image:width" content="${ogW}"><meta property="og:image:height" content="${ogH}">
 <meta property="og:url" content="${esc(`${env.PUBLIC_BASE_URL.replace(/\/$/, "")}${req.url}`)}">
-</head><body style="margin:0;font-family:sans-serif;text-align:center"><img src="${img}" alt="" style="max-width:100%"><p>${waUrl ? `<a href="${waUrl}">Chat with us on WhatsApp</a>` : ""}</p></body></html>`;
+</head><body style="margin:0;font-family:sans-serif;text-align:center"><img src="${publicUrl(asset)}" alt="" style="max-width:100%"><p>${waUrl ? `<a href="${waUrl}">Chat with us on WhatsApp</a>` : ""}</p></body></html>`;
   });
 }

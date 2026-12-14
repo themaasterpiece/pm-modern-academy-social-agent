@@ -315,7 +315,10 @@ describe("facebook whatsapp share card", () => {
     const asset = await saveMedia({ data, mimeType: "image/jpeg", origin: "RENDERED_CREATIVE", title: "Card" });
     const r = await app!.inject({ method: "GET", url: `/media/s/${asset.publicToken}?t=${encodeURIComponent("Science <is> fun")}` });
     expect(r.statusCode).toBe(200);
-    expect(r.body).toContain(`og:image" content="${publicUrl(asset)}`);
+    expect(r.body).toContain(`/media/sc/${asset.publicToken}-wide.jpg`);
+    const img = await app!.inject({ method: "GET", url: `/media/sc/${asset.publicToken}-square.jpg` });
+    expect(img.statusCode).toBe(200);
+    expect((await sharp(img.rawPayload).metadata()).width).toBe(1080);
     expect(r.body).toContain("Science &lt;is&gt; fun");
     expect((await app!.inject({ method: "GET", url: "/media/s/nope" })).statusCode).toBe(404);
   });
