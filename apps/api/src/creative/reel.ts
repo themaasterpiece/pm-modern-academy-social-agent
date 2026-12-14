@@ -1,21 +1,36 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { setPriority, tmpdir } from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 import { renderIllustration } from "./illustration.js";
 import type { BinaryResult, VideoProvider, VideoRequest } from "../ai/types.js";
 
+/**
+ * FFmpeg is the heaviest thing this app runs, and it shares a small NAS with other services. Every call is
+ * capped to FFMPEG_THREADS threads (default 2) and runs at a lower CPU priority, so a render slows down
+ * instead of starving the database, Redis or the rest of the NAS.
+ */
+const FFMPEG_THREADS = String(Math.max(1, Number(process.env.FFMPEG_THREADS) || 2));
+
 export function runFfmpeg(args: string[], timeoutMs = 10 * 60_000): Promise<void> {
   return new Promise((resolve, reject) => {
-    const p = spawn(process.env.FFMPEG_PATH ?? "ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args]);
+    const out = args[args.length - 1];
+    const full = [
+      "-hide_banner", "-loglevel", "error", "-y",
+      "-filter_threads", FFMPEG_THREADS, "-filter_complex_threads", FFMPEG_THREADS,
+      // Decoder threads are per input: cap each one too, or N inputs each start their own thread pool.
+      ...args.slice(0, -1).flatMap((a) => (a === "-i" ? ["-threads", "1", a] : [a])), "-threads", FFMPEG_THREADS, out,
+    ];
+    const p = spawn(process.env.FFMPEG_PATH ?? "ffmpeg", full);
+    if (p.pid) try { setPriority(p.pid, 10); } catch { /* not allowed here: run at normal priority */ }
     let stderr = "";
-    p.stderr.on("data", (d) => (stderr += d.toString()));
+    p.stderr.on("data", (d) => (stderr = (stderr + d.toString()).slice(-4000)));
     const timer = setTimeout(() => p.kill("SIGKILL"), timeoutMs);
     p.on("error", (e) => { clearTimeout(timer); reject(e); });
-    p.on("close", (code) => {
+    p.on("close", (code, signal) => {
       clearTimeout(timer);
-      code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${stderr.slice(-800)}`));
+      code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code ?? signal}${signal === "SIGKILL" ? " (killed: out of memory or timed out)" : ""}: ${stderr.slice(-800)}`));
     });
   });
 }
@@ -135,32 +150,46 @@ export async function renderClipReel(input: { clips: ReelClip[]; audio?: Buffer;
   if (!clips.length) throw new Error("no clips");
   const dir = await mkdtemp(path.join(tmpdir(), "clipreel-"));
   try {
-    const args: string[] = [];
-    const filters: string[] = [];
-    let idx = 0;
+    // Pass 1: render each clip on its own into a small 9:16 segment. Only one source video (possibly 4K) is
+    // decoded at a time, which keeps peak memory to a few hundred MB instead of several GB.
+    const segments: string[] = [];
     for (let i = 0; i < clips.length; i++) {
       const c = clips[i];
       const d = c.durationSec.toFixed(3);
+      const seg = path.join(dir, `s${i}.mp4`);
+      const enc = ["-an", "-sn", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-r", String(fps), "-t", d, seg];
       if (c.kind === "video") {
         const v = path.join(dir, `c${i}.mp4`), o = path.join(dir, `o${i}.png`);
         await writeFile(v, c.video);
         await writeFile(o, await sharp(c.overlay).resize(W, H, { fit: "fill" }).png().toBuffer());
-        args.push("-stream_loop", "-1", "-t", d, "-i", v, "-loop", "1", "-framerate", String(fps), "-t", d, "-i", o);
-        const vi = idx++, oi = idx++;
-        filters.push(
-          `[${vi}:v]fps=${fps},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H},setsar=1,` +
-          `eq=contrast=1.04:saturation=0.94:brightness=-0.01,trim=0:${d},setpts=PTS-STARTPTS[b${i}]`,
-          `[b${i}][${oi}:v]overlay=0:0:format=auto,format=yuv420p,setsar=1[v${i}]`,
-        );
+        await runFfmpeg([
+          "-stream_loop", "-1", "-t", d, "-i", v, "-loop", "1", "-framerate", String(fps), "-t", d, "-i", o,
+          "-filter_complex",
+          `[0:v]fps=${fps},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H},setsar=1,` +
+          `eq=contrast=1.04:saturation=0.94:brightness=-0.01,trim=0:${d},setpts=PTS-STARTPTS[b];` +
+          `[b][1:v]overlay=0:0:format=auto,format=yuv420p,setsar=1[v]`,
+          "-map", "[v]", ...enc,
+        ]);
+        await rm(v, { force: true });
       } else {
         const f = path.join(dir, `f${i}.jpg`);
         await writeFile(f, await sharp(c.frame).resize(W, H, { fit: "cover" }).jpeg({ quality: 92 }).toBuffer());
-        args.push("-framerate", String(fps), "-loop", "1", "-t", d, "-i", f);
         const zi = i % 2 === 0 ? "1.0+0.0010*on" : "1.10-0.0010*on";
-        filters.push(`[${idx++}:v]scale=${Math.round(W * 1.12)}:${Math.round(H * 1.12)},zoompan=z='${zi}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=${fps},setsar=1,format=yuv420p[v${i}]`);
+        await runFfmpeg([
+          "-framerate", String(fps), "-loop", "1", "-t", d, "-i", f,
+          "-filter_complex",
+          `[0:v]scale=${Math.round(W * 1.12)}:${Math.round(H * 1.12)},zoompan=z='${zi}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=${fps},setsar=1,format=yuv420p[v]`,
+          "-map", "[v]", ...enc,
+        ]);
       }
+      segments.push(seg);
     }
-    const audioIndex = idx;
+
+    // Pass 2: cross-fade the light segments together and add the soundtrack.
+    const args: string[] = [];
+    const filters: string[] = [];
+    for (const seg of segments) args.push("-i", seg);
+    const audioIndex = segments.length;
     if (input.audio && input.audio.length) {
       const a = path.join(dir, "audio.bin");
       await writeFile(a, input.audio);
@@ -168,14 +197,15 @@ export async function renderClipReel(input: { clips: ReelClip[]; audio?: Buffer;
     } else {
       args.push("-f", "lavfi", "-t", "600", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000");
     }
-    let last = "v0";
+    let last = "0:v";
     let offset = clips[0].durationSec;
     for (let i = 1; i < clips.length; i++) {
       offset -= T;
-      filters.push(`[${last}][v${i}]xfade=transition=fade:duration=${T}:offset=${offset.toFixed(3)}[x${i}]`);
+      filters.push(`[${last}][${i}:v]xfade=transition=fade:duration=${T}:offset=${offset.toFixed(3)}[x${i}]`);
       last = `x${i}`;
       offset += clips[i].durationSec;
     }
+    if (clips.length === 1) { filters.push(`[0:v]null[x0]`); last = "x0"; }
     const total = clips.reduce((a, c) => a + c.durationSec, 0) - T * (clips.length - 1);
     filters.push(`[${audioIndex}:a]aresample=48000,apad,atrim=0:${total.toFixed(3)},aformat=channel_layouts=stereo[aout]`);
     const out = path.join(dir, "out.mp4");

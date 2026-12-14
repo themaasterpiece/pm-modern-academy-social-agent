@@ -9,8 +9,10 @@ import { generatePost } from "./content/generator.js";
 import { enqueuePublish, getQueues, QUEUE } from "./jobs/queues.js";
 import { ensureAutomationRules, runTask } from "./jobs/automation.js";
 import { bootstrap } from "./bootstrap.js";
+import { limitImageProcessing } from "./lib/resources.js";
 
 process.env.SERVICE_NAME = "pmma-worker";
+limitImageProcessing();
 
 async function syncRepeatables() {
   const { system } = getQueues();

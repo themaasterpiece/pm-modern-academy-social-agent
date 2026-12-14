@@ -7,8 +7,10 @@ import { prisma } from "./lib/db.js";
 import { buildApp } from "./app.js";
 import { bootstrap } from "./bootstrap.js";
 import { ensureAutomationRules } from "./jobs/automation.js";
+import { limitImageProcessing } from "./lib/resources.js";
 
 process.env.SERVICE_NAME = "pmma-api";
+limitImageProcessing();
 
 async function main() {
   await bootstrap();
