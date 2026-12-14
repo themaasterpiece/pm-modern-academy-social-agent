@@ -1,13 +1,10 @@
 # Custom fonts (optional)
 
-The school name on every post is drawn in **Algerian** when that font is available,
-otherwise in **Cinzel Decorative Black** (a free font with the same decorative capitals,
-SIL Open Font License, bundled in the image).
+The school name on every post is drawn in **Cinzel Bold**, in red. It is a free font
+(SIL Open Font License) bundled in the app image, chosen by the school on 14 Dec 2026.
 
-Algerian is a commercial Monotype font. If the school owns a licence (it comes with
-some Microsoft Office installs as `ALGER.TTF`), copy the file into this folder on the NAS:
-
-    /volume1/docker/pmma-social-agent/fonts/ALGER.TTF
-
-then restart the app: `docker compose up -d --force-recreate api worker`.
-New posts will use it. Nothing else needs changing.
+This folder is mounted into the app at `/usr/local/share/fonts/custom`, so licensed
+fonts copied here on the NAS (`/volume1/docker/pmma-social-agent/fonts/`) become
+available to the renderer after `docker compose up -d --force-recreate api worker`.
+Using a different font for the name also needs a one-line change to `NAME_FONT`
+in `apps/api/src/creative/looks.ts`.

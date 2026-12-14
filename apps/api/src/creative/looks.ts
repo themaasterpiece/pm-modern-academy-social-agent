@@ -89,8 +89,8 @@ export function photoMeta(s: Size, look: Look): PhotoMeta {
   }
 }
 
-/** School-name font: a licensed Algerian if installed on the server, else the free Cinzel Decorative lookalike. */
-export const NAME_FONT = "'Algerian', 'Cinzel Decorative', 'Noto Serif Display', serif";
+/** School-name font: Cinzel Bold (SIL OFL, bundled), chosen by the school over Algerian-style alternatives. */
+export const NAME_FONT = "'Cinzel', 'Algerian', 'Noto Serif Display', serif";
 const NAME_EM = 0.84; // average width of one capital in the name font, in em
 
 export interface LockupGeometry { logoX: number; logoY: number; logoW: number; logoH: number; nameX: number; nameBaseline: number; nameSize: number; anchor: "start" | "end" }
@@ -123,11 +123,11 @@ export function lockup(b: BrandContext, m: PhotoMeta["logo"], s: Size, onDark: b
   if (!b.hasLogo) {
     const r = g.logoW / 2;
     out += `<circle cx="${g.logoX + r}" cy="${g.logoY + g.logoH / 2}" r="${r}" fill="${b.primary}" stroke="#FFFFFF" stroke-width="3"/>
-      <text x="${g.logoX + r}" y="${g.logoY + g.logoH / 2 + r * 0.36}" text-anchor="middle" font-family="${NAME_FONT}" font-size="${Math.round(r * 0.9)}" font-weight="900" fill="${b.secondary}">PM</text>`;
+      <text x="${g.logoX + r}" y="${g.logoY + g.logoH / 2 + r * 0.36}" text-anchor="middle" font-family="${NAME_FONT}" font-size="${Math.round(r * 0.9)}" font-weight="700" fill="${b.secondary}">PM</text>`;
   }
   // White outline + soft shadow keep red legible on photos and dark panels.
   const outline = onDark ? ` stroke="#FFFFFF" stroke-width="${Math.max(2, Math.round(g.nameSize * 0.05))}" stroke-linejoin="round" paint-order="stroke" filter="url(#shadow)"` : "";
-  out += `<text x="${g.nameX}" y="${g.nameBaseline}" text-anchor="${g.anchor}" font-family="${NAME_FONT}" font-size="${g.nameSize}" font-weight="900" letter-spacing="${(g.nameSize * 0.04).toFixed(1)}" word-spacing="${(g.nameSize * 0.3).toFixed(1)}" fill="${red}"${outline}>${esc(b.schoolName.toUpperCase())}</text>`;
+  out += `<text x="${g.nameX}" y="${g.nameBaseline}" text-anchor="${g.anchor}" font-family="${NAME_FONT}" font-size="${g.nameSize}" font-weight="700" letter-spacing="${(g.nameSize * 0.04).toFixed(1)}" word-spacing="${(g.nameSize * 0.3).toFixed(1)}" fill="${red}"${outline}>${esc(b.schoolName.toUpperCase())}</text>`;
   return out;
 }
 

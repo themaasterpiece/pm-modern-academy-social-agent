@@ -37,7 +37,7 @@ FROM os AS runtime
 WORKDIR /app
 COPY --from=build --chown=node:node /out /app
 COPY apps/api/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-# Brand font for the school name (Cinzel Decorative, SIL OFL). A licensed Algerian can be added via ./fonts (see fonts/README.md).
+# Brand font for the school name (Cinzel Bold, SIL OFL). Extra licensed fonts can be added via ./fonts (see fonts/README.md).
 COPY apps/api/assets/fonts/ /usr/share/fonts/truetype/pmma/
 RUN chmod -R a+rX /usr/share/fonts/truetype/pmma && fc-cache -f >/dev/null
 RUN chmod 755 /usr/local/bin/docker-entrypoint.sh && mkdir -p /data/media && chown node:node /data /data/media /app
