@@ -49,7 +49,7 @@ Fill in every line marked `[REQUIRED]`:
 | Setting | Value |
 |---|---|
 | `POSTGRES_PASSWORD`, `ENCRYPTION_KEY`, `SESSION_SECRET` | the random values above |
-| `APP_BASE_URL`, `PUBLIC_BASE_URL` | the tunnel address from step 5, e.g. `https://social.pmmodernacademy.in` |
+| `APP_BASE_URL`, `PUBLIC_BASE_URL` | the tunnel address from step 5, e.g. `https://social.modernacademygaya.co.in` |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | the first owner login (10+ characters) |
 
 Leave every `[LATER]` line blank for now. **Store a copy of `ENCRYPTION_KEY` somewhere safe** (for example, a
@@ -84,7 +84,7 @@ tunnel → Public Hostname → Add):
 | URL | `localhost:8090` if cloudflared runs directly on the NAS. If cloudflared runs in Docker: `<NAS-LAN-IP>:8090` |
 
 This adds a route without changing the ERP's routes. Then set `APP_BASE_URL` and `PUBLIC_BASE_URL` to
-`https://social.pmmodernacademy.in` in `.env`, keep `COOKIE_SECURE=true`, and run `docker compose up -d`.
+`https://social.modernacademygaya.co.in` in `.env`, keep `COOKIE_SECURE=true`, and run `docker compose up -d`.
 
 **Instagram needs this.** Instagram downloads every image and video from `PUBLIC_BASE_URL`, so the address must be
 public HTTPS. Only `/media/p/<random-token>` files are public; everything else requires sign-in.

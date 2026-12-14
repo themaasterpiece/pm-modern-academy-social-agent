@@ -10,7 +10,7 @@ takes about 20 minutes. Meta changes its dashboard often, so menu names may diff
 - The Instagram account must be a **Professional account** (Business or Creator) **linked to that Page**.
   In the Instagram app: Settings → Account type and tools → Switch to professional account. Then link it under the Page's
   settings → Linked accounts → Instagram.
-- The tunnel address must already work (for example `https://social.pmmodernacademy.in`). See [DEPLOY_NAS.md](DEPLOY_NAS.md).
+- The tunnel address must already work (for example `https://social.modernacademygaya.co.in`). See [DEPLOY_NAS.md](DEPLOY_NAS.md).
 
 ## 1. Create the app
 
@@ -48,7 +48,7 @@ other people's Pages.
 1. Open **Facebook Login** (or **Facebook Login for Business**) → **Settings**.
 2. Under **Valid OAuth Redirect URIs**, add exactly:
    ```
-   https://social.pmmodernacademy.in/api/meta/oauth/callback
+   https://social.modernacademygaya.co.in/api/meta/oauth/callback
    ```
    Use your real `PUBLIC_BASE_URL` followed by `/api/meta/oauth/callback`. The dashboard shows the exact address on
    **Facebook Integration → API health → OAuth redirect URI**.
