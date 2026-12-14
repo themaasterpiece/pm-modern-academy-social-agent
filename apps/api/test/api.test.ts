@@ -1,3 +1,4 @@
+import { publicUrl, saveMedia } from "../src/lib/storage.js";
 import { DateTime } from "luxon";
 import { draftsDueForGeneration, notifyDayIfReady, sweepApprovals } from "../src/content/approvalDay.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -305,6 +306,18 @@ describe("phone approvals", () => {
     const list = (await api(owner).get("/api/notification-channels")).json().channels.filter((c: { kind: string }) => c.kind === "whatsapp");
     expect(list.map((c: { label: string }) => c.label)).toEqual(expect.arrayContaining(["Ravi", "Principal"]));
     for (const c of [a.json(), b.json()]) await api(owner).del(`/api/notification-channels/${c.id}`);
+  });
+});
+
+describe("facebook whatsapp share card", () => {
+  it("serves Open Graph tags with the post picture and a WhatsApp link", async () => {
+    const data = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: "#123456" } }).jpeg().toBuffer();
+    const asset = await saveMedia({ data, mimeType: "image/jpeg", origin: "RENDERED_CREATIVE", title: "Card" });
+    const r = await app!.inject({ method: "GET", url: `/media/s/${asset.publicToken}?t=${encodeURIComponent("Science <is> fun")}` });
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toContain(`og:image" content="${publicUrl(asset)}`);
+    expect(r.body).toContain("Science &lt;is&gt; fun");
+    expect((await app!.inject({ method: "GET", url: "/media/s/nope" })).statusCode).toBe(404);
   });
 });
 

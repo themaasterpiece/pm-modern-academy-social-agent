@@ -50,6 +50,7 @@ const settingsPatch = z.object({
   storiesPerWeek: z.number().int().min(0).max(21),
   reelsPerWeek: z.number().int().min(0).max(14),
   visualSource: z.enum(["stock_first", "ai_first"]),
+  fbWhatsappButton: z.boolean(),
   defaultLinkUrl: z.string().url().nullable(),
 }).partial().strict();
 

@@ -10,6 +10,7 @@ import { audit } from "../lib/audit.js";
 import { requireAuth } from "../auth/session.js";
 import { absPath, ALLOWED_UPLOAD_MIME, deleteMediaFile, extFor, publicUrl, saveMedia } from "../lib/storage.js";
 import { idParam, parse } from "./_util.js";
+import { env } from "../config/env.js";
 import type { MediaOrigin } from "../generated/prisma/enums.js";
 
 const ORIGINS = ["REAL_SCHOOL_PHOTO", "AI_GENERATED", "LICENSED_STOCK", "RENDERED_CREATIVE", "UPLOADED_OTHER"] as const;
@@ -150,4 +151,29 @@ export async function publicMediaRoutes(app: FastifyInstance) {
     return reply.send(createReadStream(path));
   };
   app.get("/media/p/:file", handler);
+
+  /**
+   * Share card for Facebook posts with a WhatsApp button: Facebook reads this page's Open Graph tags to show the
+   * post's own picture, while the button (and a tap on the picture) opens WhatsApp. People rarely land here.
+   */
+  app.get("/media/s/:token", async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const asset = await prisma.mediaAsset.findUnique({ where: { publicToken: token.replace(/\.html$/, "") } });
+    if (!asset || !asset.mimeType.startsWith("image/")) throw notFound("Post");
+    const q = req.query as { t?: string; d?: string };
+    const esc = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+    const title = esc((q.t ?? asset.title ?? "PM Modern Academy").slice(0, 120));
+    const desc = esc((q.d ?? "").slice(0, 300));
+    const img = publicUrl(asset);
+    const school = await prisma.schoolProfile.findFirst();
+    const wa = (school?.whatsapp ?? "").replace(/\D/g, "");
+    const waUrl = wa ? `https://wa.me/${wa.length === 10 ? `91${wa}` : wa}?text=Hi` : "";
+    reply.header("content-type", "text/html; charset=utf-8").header("cache-control", "public, max-age=3600").header("x-robots-tag", "noindex");
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title}</title>
+<meta property="og:type" content="website"><meta property="og:title" content="${title}"><meta property="og:description" content="${desc}">
+<meta property="og:image" content="${img}"><meta property="og:image:width" content="${asset.width ?? 1080}"><meta property="og:image:height" content="${asset.height ?? 1350}">
+<meta property="og:url" content="${esc(`${env.PUBLIC_BASE_URL.replace(/\/$/, "")}${req.url}`)}">
+</head><body style="margin:0;font-family:sans-serif;text-align:center"><img src="${img}" alt="" style="max-width:100%"><p>${waUrl ? `<a href="${waUrl}">Chat with us on WhatsApp</a>` : ""}</p></body></html>`;
+  });
 }

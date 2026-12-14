@@ -42,9 +42,16 @@ export interface Settings {
    * Either way the free built-in illustration is the last resort, and the creative is marked "Representative image".
    */
   visualSource: "stock_first" | "ai_first";
+  /**
+   * Facebook image and carousel posts go out as posts with a "WhatsApp" button (Meta's WHATSAPP_MESSAGE call to
+   * action), so a tap on the button or the picture opens a chat with the Page's linked WhatsApp number.
+   * Needs WhatsApp linked to the Facebook Page. Reels and Stories can't carry the button.
+   */
+  fbWhatsappButton: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  fbWhatsappButton: true,
   publishingStopped: false,
   publishingStoppedReason: null,
   operatingMode: "approval",

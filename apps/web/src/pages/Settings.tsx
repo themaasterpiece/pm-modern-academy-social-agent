@@ -34,7 +34,7 @@ function General() {
   const mixTotal = Object.values(s.categoryMix as Record<string, number>).reduce((a, b) => a + b, 0);
   const langTotal = s.defaultLanguageMix.en + s.defaultLanguageMix.hi + s.defaultLanguageMix.hinglish;
   const save = (patch?: any) => run(async () => {
-    const body = patch ?? { categoryMix: s.categoryMix, admissionSeasonBoost: s.admissionSeasonBoost, admissionSeasonMonths: s.admissionSeasonMonths, autoAdjustMix: s.autoAdjustMix, generateAheadHours: s.generateAheadHours, planAheadDays: s.planAheadDays, missedGraceMinutes: s.missedGraceMinutes, maxPublishAttempts: s.maxPublishAttempts, defaultLanguageMix: s.defaultLanguageMix, maxHashtags: s.maxHashtags, requireApprovalForAdmissions: s.requireApprovalForAdmissions, visualSource: s.visualSource ?? "stock_first", defaultLinkUrl: s.defaultLinkUrl || null };
+    const body = patch ?? { categoryMix: s.categoryMix, admissionSeasonBoost: s.admissionSeasonBoost, admissionSeasonMonths: s.admissionSeasonMonths, autoAdjustMix: s.autoAdjustMix, generateAheadHours: s.generateAheadHours, planAheadDays: s.planAheadDays, missedGraceMinutes: s.missedGraceMinutes, maxPublishAttempts: s.maxPublishAttempts, defaultLanguageMix: s.defaultLanguageMix, maxHashtags: s.maxHashtags, requireApprovalForAdmissions: s.requireApprovalForAdmissions, visualSource: s.visualSource ?? "stock_first", fbWhatsappButton: s.fbWhatsappButton ?? true, defaultLinkUrl: s.defaultLinkUrl || null };
     setS(await api.put("/api/settings", body));
   }, "Settings saved");
   const num = (k: string, label: string, hint?: string, min = 0, max = 10000) => <Field label={label} hint={hint}><input type="number" min={min} max={max} className="input" value={s[k]} onChange={(e) => setS({ ...s, [k]: +e.target.value })} /></Field>;
@@ -73,6 +73,7 @@ function General() {
             <option value="stock_first">Real stock photos & video first (Pexels/Pixabay), then AI images</option>
             <option value="ai_first">AI images first (Cloudflare FLUX), then stock photos</option>
           </select></Field></div>
+          <div className="mt-3"><Toggle checked={s.fbWhatsappButton ?? true} onChange={(v) => setS({ ...s, fbWhatsappButton: v })} label="WhatsApp button on Facebook image and carousel posts (tapping it, or the picture, opens WhatsApp with your Page's linked number)" /></div>
         </Card>
         <Card title="Scheduling engine">
           <div className="grid grid-cols-2 gap-3">

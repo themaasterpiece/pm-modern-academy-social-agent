@@ -2,6 +2,8 @@ import { prisma } from "../lib/db.js";
 import { publicUrl } from "../lib/storage.js";
 import { graph, MetaError, ruploadBase } from "./graph.js";
 import { tokenParams } from "./oauth.js";
+import { env } from "../config/env.js";
+import { getSettings } from "../lib/settings.js";
 import type { ContentPost, MediaAsset, PublishingJob, SocialAccount } from "../generated/prisma/client.js";
 
 export interface PublishContext {
@@ -35,6 +37,22 @@ export async function publishFacebook(c: PublishContext): Promise<PublishResult>
   const pageId = c.account.externalId;
   const t = tokenParams(c.token);
   const images = c.finals.filter((m) => m.kind === "image");
+  const wa = await whatsappButton(pageId, c.token);
+  if (wa && (c.post.format === "IMAGE" || c.post.format === "CAROUSEL") && images.length) {
+    // Same pictures, but as share cards with Meta's WhatsApp button: the button and the picture open WhatsApp.
+    const headline = (c.post.overlayHeadline ?? c.post.title).slice(0, 100);
+    const card = (img: MediaAsset, i: number, text?: string) => shareUrl(img, i === 0 ? headline : text || headline);
+    if (c.post.format === "IMAGE" || images.length === 1) {
+      const r = await graph.post<{ id: string }>(`${pageId}/feed`, { message: c.caption, link: card(images[0], 0), call_to_action: JSON.stringify(WA_CTA), ...t });
+      c.log("fb.image_whatsapp", r);
+      return { externalId: r.id, permalink: await fbPermalink(r.id, c.token) };
+    }
+    const slides = ((c.post.aiMeta as { slides?: { headline: string }[] } | null)?.slides ?? []);
+    const kids = images.slice(0, 10).map((img, i) => ({ link: card(img, i, slides[i]?.headline), call_to_action: WA_CTA }));
+    const r = await graph.post<{ id: string }>(`${pageId}/feed`, { message: c.caption, link: kids[0].link, child_attachments: JSON.stringify(kids), multi_share_optimized: "false", multi_share_end_card: "false", call_to_action: JSON.stringify(WA_CTA), ...t });
+    c.log("fb.carousel_whatsapp", r);
+    return { externalId: r.id, permalink: await fbPermalink(r.id, c.token) };
+  }
   switch (c.post.format) {
     case "IMAGE": {
       const r = await graph.post<{ id: string; post_id?: string }>(`${pageId}/photos`, { url: publicUrl(images[0]), message: c.caption, published: true, ...t });
@@ -77,6 +95,23 @@ export async function publishFacebook(c: PublishContext): Promise<PublishResult>
       c.log("fb.story", r);
       return { externalId: r.post_id ?? photo.id };
     }
+  }
+}
+
+const WA_CTA = { type: "WHATSAPP_MESSAGE", value: { app_destination: "WHATSAPP" } };
+
+function shareUrl(img: MediaAsset, title: string): string {
+  return `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/media/s/${img.publicToken}?t=${encodeURIComponent(title)}`;
+}
+
+/** True when the setting is on and the Page has a WhatsApp number linked (otherwise Meta rejects the button). */
+async function whatsappButton(pageId: string, token: string): Promise<boolean> {
+  if (!(await getSettings()).fbWhatsappButton) return false;
+  try {
+    const r = await graph.get<{ whatsapp_number?: string }>(pageId, { fields: "whatsapp_number", ...tokenParams(token) });
+    return !!r.whatsapp_number;
+  } catch {
+    return false;
   }
 }
 
