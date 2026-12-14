@@ -3,7 +3,7 @@ import sharp from "sharp";
 import { prisma } from "../src/lib/db.js";
 import { connectSandbox, login, startApp, stopApp } from "./helpers.js";
 import { readyPost } from "./fixtures.js";
-import { planAhead } from "../src/content/planner.js";
+import { applyAdmissionCampaign, planAhead } from "../src/content/planner.js";
 import { schedulePublishing } from "../src/scheduler/schedule.js";
 import { processJob } from "../src/scheduler/publisher.js";
 import { dispatchTick } from "../src/scheduler/dispatcher.js";
@@ -25,6 +25,24 @@ beforeAll(async () => {
 afterAll(stopApp);
 
 describe("calendar planning", () => {
+  it("puts an approved admission campaign on already-planned drafts, topping up to posts per week", async () => {
+    await planAhead(7);
+    const before = await prisma.contentPost.count({ where: { status: "DRAFT", category: "ADMISSIONS" } });
+    const camp = await prisma.admissionCampaign.create({ data: { name: "Admissions test", academicYear: "2027-28", segment: "all", postsPerWeek: 20, approved: true, active: true } });
+    const r = await applyAdmissionCampaign(new Date(), 7);
+    expect(r.admissionsAdded).toBeGreaterThan(0);
+    const drafts = await prisma.contentPost.findMany({ where: { status: "DRAFT", category: "ADMISSIONS" } });
+    expect(drafts.length).toBeGreaterThan(before);
+    expect(drafts.every((d) => d.admissionCampaignId === camp.id)).toBe(true);
+    // Withdrawing approval unlinks the drafts again.
+    await prisma.admissionCampaign.update({ where: { id: camp.id }, data: { approved: false } });
+    await applyAdmissionCampaign(new Date(), 7);
+    expect(await prisma.contentPost.count({ where: { admissionCampaignId: camp.id, status: "DRAFT" } })).toBe(0);
+    await prisma.contentPost.deleteMany({});
+    await prisma.calendarSlot.deleteMany({});
+    await prisma.admissionCampaign.delete({ where: { id: camp.id } });
+  });
+
   it("plans slots from the posting rules at the right IST times, idempotently", async () => {
     const r1 = await planAhead(7);
     expect(r1.created).toBeGreaterThan(10);

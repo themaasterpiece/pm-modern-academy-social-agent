@@ -134,7 +134,8 @@ export async function planAhead(days?: number, from = new Date()): Promise<{ cre
       }
     }
   }
-  return { created };
+  const admissions = await applyAdmissionCampaign(from, horizon);
+  return { created, ...admissions };
 }
 
 const StrategySchema = z.object({
@@ -165,4 +166,47 @@ export async function monthlyStrategy(month?: string) {
   await prisma.contentCalendar.upsert({ where: { month: target }, create: { month: target, strategy: { mix, ...strategy } as object, summary: strategy.summary }, update: { strategy: { mix, ...strategy } as object, summary: strategy.summary } });
   await notify({ event: "monthly_strategy", title: `Content strategy for ${start.toFormat("LLLL yyyy")}`, body: `${strategy.summary}\n\n${strategy.weeklyThemes.map((w) => `Week ${w.week}: ${w.theme}`).join("\n")}\n\nFocus: ${strategy.focus.join("; ")}`, dedupeKey: `strategy:${target}` });
   return strategy;
+}
+
+/**
+ * Puts the approved admission campaign on the calendar: links every not-yet-generated ADMISSIONS post inside the
+ * registration window to it, and when a week has fewer admissions posts than the campaign's posts-per-week, turns
+ * ordinary planned posts that week into admissions posts. Drafts of a campaign that is no longer approved or
+ * active are unlinked (they then use only general admissions wording). Only DRAFT posts are touched, so nothing
+ * already generated, approved or published changes.
+ */
+export async function applyAdmissionCampaign(from = new Date(), days?: number): Promise<{ admissionsLinked: number; admissionsAdded: number }> {
+  const horizon = days ?? (await getSettings()).planAheadDays;
+  const until = toIst(from).plus({ days: horizon }).toJSDate();
+  const camp = await prisma.admissionCampaign.findFirst({ where: { approved: true, active: true }, orderBy: { createdAt: "desc" } });
+  await prisma.contentPost.updateMany({ where: { status: "DRAFT", admissionCampaignId: { not: null }, ...(camp ? { NOT: { admissionCampaignId: camp.id } } : {}) }, data: { admissionCampaignId: null } });
+  if (!camp) return { admissionsLinked: 0, admissionsAdded: 0 };
+  const start = new Date(Math.max(from.getTime(), camp.registrationOpens?.getTime() ?? 0));
+  const end = new Date(Math.min(until.getTime(), camp.registrationCloses?.getTime() ?? until.getTime()));
+  if (end <= start) return { admissionsLinked: 0, admissionsAdded: 0 };
+
+  let added = 0;
+  const target = camp.postsPerWeek ?? 0;
+  if (target > 0) {
+    // Week by week (Mon–Sun, IST), top up to the campaign's posts per week.
+    for (let w = toIst(start).startOf("week"); w.toJSDate() < end; w = w.plus({ weeks: 1 })) {
+      const ws = new Date(Math.max(w.toJSDate().getTime(), start.getTime())), we = new Date(Math.min(w.plus({ weeks: 1 }).toJSDate().getTime(), end.getTime()));
+      const have = await prisma.contentPost.count({ where: { category: "ADMISSIONS", scheduledAt: { gte: ws, lt: we }, status: { notIn: ["CANCELLED", "REJECTED"] } } });
+      if (have >= target) continue;
+      const candidates = await prisma.contentPost.findMany({
+        where: { status: "DRAFT", category: { notIn: ["ADMISSIONS"] }, occasion: null, campaignId: null, scheduledAt: { gte: ws, lt: we } },
+        orderBy: { scheduledAt: "asc" },
+      });
+      // Spread the new admissions posts across the week instead of taking the first slots.
+      const need = Math.min(target - have, candidates.length);
+      for (let k = 0; k < need; k++) {
+        const p = candidates[Math.floor(((k + 0.5) * candidates.length) / need)];
+        await prisma.contentPost.update({ where: { id: p.id }, data: { category: "ADMISSIONS", title: `admissions ${p.format.toLowerCase()}`, admissionCampaignId: camp.id } });
+        await prisma.calendarSlot.updateMany({ where: { postId: p.id }, data: { category: "ADMISSIONS" } });
+        added++;
+      }
+    }
+  }
+  const linked = await prisma.contentPost.updateMany({ where: { status: "DRAFT", category: "ADMISSIONS", scheduledAt: { gte: start, lte: end }, admissionCampaignId: null }, data: { admissionCampaignId: camp.id } });
+  return { admissionsLinked: linked.count, admissionsAdded: added };
 }

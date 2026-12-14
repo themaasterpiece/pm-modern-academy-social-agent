@@ -66,7 +66,7 @@ export function Calendar() {
       className={`flex w-full items-center gap-1 truncate rounded px-1.5 py-0.5 text-left text-[11px] ${CATEGORY_COLOR[post.category]} ${["CANCELLED", "REJECTED"].includes(post.status) ? "opacity-50 line-through" : ""}`} title={`${post.title} · ${post.status}`}>
       <span className={`size-1.5 shrink-0 rounded-full ${STATUS_STYLE[post.status]?.split(" ")[0] ?? "bg-slate-300"} ring-1 ring-black/10`} />
       <span className="tabular-nums">{fmtTime(post.scheduledAt)}</span>
-      <span className="truncate">{big ? post.title : FORMAT_LABEL[post.format]}</span>
+      <span className="truncate">{post.admissionCampaignId ? "🎓 " : ""}{big ? post.title : FORMAT_LABEL[post.format]}</span>
     </button>
   );
 
@@ -95,6 +95,7 @@ export function Calendar() {
                 <span className="w-16 text-sm font-semibold tabular-nums">{fmtTime(post.scheduledAt)}</span>
                 <div className="size-16 shrink-0 overflow-hidden rounded bg-slate-100">{m && !m.media.mimeType.startsWith("video") && <img src={m.media.url} alt="" className="size-full object-cover" />}</div>
                 <div className="min-w-0 flex-1"><div className="truncate font-medium">{post.title}</div><div className="truncate text-sm text-slate-500">{post.hook ?? post.captionInstagram?.slice(0, 120)}</div></div>
+                {post.admissionCampaignId && <span className="rounded bg-red-50 px-2 py-0.5 text-xs text-red-800">🎓 Admission campaign</span>}
                 <span className={`rounded px-2 py-0.5 text-xs ${CATEGORY_COLOR[post.category]}`}>{CATEGORY_LABEL[post.category]}</span>
                 <span className={`rounded px-2 py-0.5 text-xs ${STATUS_STYLE[post.status]}`}>{post.status.toLowerCase().replace("_", " ")}</span>
               </button>

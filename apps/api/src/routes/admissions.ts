@@ -7,6 +7,7 @@ import { badRequest, notFound, AppError } from "../lib/errors.js";
 import { getSettings } from "../lib/settings.js";
 import { safeEqual, sha256 } from "../lib/crypto.js";
 import { idParam, parse } from "./_util.js";
+import { applyAdmissionCampaign } from "../content/planner.js";
 
 const segment = z.enum(["nursery", "primary", "middle", "secondary", "class11", "all"]);
 const campaign = z.object({
@@ -61,6 +62,7 @@ export async function admissionRoutes(app: FastifyInstance) {
       await prisma.admissionClass.createMany({ data: classes.map((x) => ({ campaignId: id, className: x.className, seatsStatus: x.seatsStatus, ageCriteria: x.ageCriteria, notes: x.notes })) });
     }
     await audit({ userId: req.user!.id, action: "admission_campaign.updated", entityType: "admission_campaign", entityId: id, details: { fields: Object.keys(b), approvalReset: sensitive } });
+    await applyAdmissionCampaign();
     return prisma.admissionCampaign.findUnique({ where: { id: c.id }, include: { classes: true } });
   });
 
@@ -69,6 +71,7 @@ export async function admissionRoutes(app: FastifyInstance) {
     const b = parse(z.object({ approved: z.boolean() }), req.body);
     const c = await prisma.admissionCampaign.update({ where: { id }, data: { approved: b.approved, approvedAt: b.approved ? new Date() : null, approvedBy: b.approved ? req.user!.email : null } });
     await audit({ userId: req.user!.id, action: b.approved ? "admission_campaign.approved" : "admission_campaign.unapproved", entityType: "admission_campaign", entityId: id });
+    await applyAdmissionCampaign();
     return c;
   });
 
