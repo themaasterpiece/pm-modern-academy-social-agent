@@ -96,19 +96,65 @@ async function aiImage(post: ContentPost, prompt: string, negativePrompt: string
  * 2./3. licensed stock photo and AI image, in the order chosen in Settings (visualSource);
  * 4. the free built-in brand illustration.
  */
-async function backgroundFor(post: ContentPost, scene: string, size: { width: number; height: number }, seed: number, brand: Brand, exclude?: string[]): Promise<Background> {
+/** Words that link a real photo's tags/title to a post category, so untagged-for-category photos still get used. */
+const CATEGORY_AFFINITY: Record<string, string[]> = {
+  ACADEMIC: ["class", "classroom", "lab", "library", "study", "smart", "computer", "science", "book"],
+  SCHOOL_LIFE: ["play", "sport", "ground", "assembly", "event", "function", "annual", "students", "activity", "dance", "music", "art"],
+  PARENT_TRUST: ["building", "campus", "gate", "bus", "safety", "cctv", "teacher", "staff", "classroom"],
+  ADMISSIONS: ["building", "campus", "gate", "play", "classroom", "ground", "front"],
+  PARENT_EDUCATION: ["library", "book", "reading", "parent", "ptm"],
+  ACHIEVEMENT: ["award", "trophy", "prize", "medal", "winner", "result", "certificate"],
+  LOCAL: ["building", "campus", "gaya", "festival", "celebration", "puja"],
+  BRAND: ["building", "campus", "gate", "play", "classroom", "ground"],
+};
+
+function words(text: string): string[] {
+  return text.toLowerCase().split(/[^a-z\u0900-\u097f]+/).filter((w) => w.length > 2);
+}
+
+/**
+ * The school's own approved photos, best match first. A photo scores for its tags/title matching the
+ * category label, words in the scene, or the category's usual subjects (e.g. "play area" for School life).
+ * Logos and small images are never used as backgrounds.
+ */
+async function realPhotoFor(post: ContentPost, scene: string, skipIds: string[] = []): Promise<Background | null> {
   const label = CATEGORY_LABEL[post.category].toLowerCase();
-  const real = await prisma.mediaAsset.findMany({
-    where: {
-      origin: { in: ["REAL_SCHOOL_PHOTO", "LICENSED_STOCK"] }, kind: "image", approvedForUse: true,
-      OR: [{ tags: { has: label } }, { tags: { has: post.category.toLowerCase() } }],
-      NOT: { tags: { has: "auto-stock" } },
-    },
+  const rows = await prisma.mediaAsset.findMany({
+    where: { origin: { in: ["REAL_SCHOOL_PHOTO", "LICENSED_STOCK"] }, kind: "image", approvedForUse: true, NOT: [{ tags: { has: "auto-stock" } }, { tags: { has: "logo" } }, { id: { in: skipIds } }] },
     include: { _count: { select: { postMedia: true } } },
-    take: 30,
+    orderBy: { createdAt: "desc" }, take: 200,
   });
-  const usable = real.filter((m) => !m.containsIdentifiableStudents || m.consentDocumented).sort((a, b) => a._count.postMedia - b._count.postMedia);
-  if (usable.length) return { data: await readMedia(usable[0]), asset: usable[0], note: usable[0].origin === "LICENSED_STOCK" ? STOCK_NOTE : undefined };
+  const sceneWords = new Set(words(scene));
+  const affinity = CATEGORY_AFFINITY[post.category] ?? [];
+  const scored = rows
+    .filter((m) => (!m.containsIdentifiableStudents || m.consentDocumented) && Math.max(m.width ?? 0, m.height ?? 0) >= 1000 && !/logo/i.test(m.title ?? ""))
+    .map((m) => {
+      const text = [...m.tags, m.title ?? ""].join(" ").toLowerCase();
+      const tw = words(text);
+      let score = 0;
+      if (m.tags.some((t) => t.toLowerCase() === label || t.toLowerCase() === post.category.toLowerCase())) score += 5;
+      score += Math.min(4, tw.filter((w) => sceneWords.has(w)).length * 2);
+      if (affinity.some((a) => text.includes(a))) score += 2;
+      return { m, score };
+    })
+    .filter((x) => x.score > 0)
+    // Best match first, then the least used, so the same photo isn't on every post.
+    .sort((a, b) => Number(b.score >= 4) - Number(a.score >= 4) || a.m._count.postMedia - b.m._count.postMedia || b.score - a.score);
+  const best = scored[0]?.m;
+  if (!best) return null;
+  return { data: await readMedia(best), asset: best, note: best.origin === "LICENSED_STOCK" ? STOCK_NOTE : undefined };
+}
+
+/**
+ * Background for a photo template, in this order:
+ * 1. the school's own approved photos (real photos always come first);
+ * 2./3. licensed stock photo (Indian context only) and AI image, in the order chosen in Settings (visualSource);
+ * 4. the free built-in brand illustration.
+ */
+async function backgroundFor(post: ContentPost, scene: string, size: { width: number; height: number }, seed: number, brand: Brand, exclude?: string[], skipReal?: string[]): Promise<Background> {
+  const label = CATEGORY_LABEL[post.category].toLowerCase();
+  const real = await realPhotoFor(post, scene, skipReal);
+  if (real) return real;
 
   const layout = size.height >= 1900 ? "story" : size.height === size.width ? "square" : "portrait";
   const brief = artDirection({ scene, category: post.category, layout, seed, brandPrimary: brand.primary, brandSecondary: brand.secondary });
@@ -257,10 +303,21 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
     const exclude = await usedStockIds();
     const clips: ReelClip[] = [];
     let stillBg: Background | null = null;
+    const usedReal: string[] = [];
     let anyStock = false, anyAi = false;
     for (let i = 0; i < scenes.length; i++) {
       const sc = scenes[i];
       const text = { headline: sc.headline, subtext: sc.subtext || undefined, cta: i === scenes.length - 1 ? copy.cta : undefined, label: i === 0 ? label : undefined, look };
+      // Every other scene shows one of the school's own photos when there is a suitable one.
+      if (i % 2 === 1) {
+        const real = await realPhotoFor(post, sc.visualPrompt || copy.visualPrompt, usedReal);
+        if (real) {
+          usedReal.push(real.asset.id);
+          await attach(post.id, real.asset.id, "source", i);
+          clips.push({ kind: "still", durationSec: durations[i], frame: await renderCreative({ template: "story", size: SIZES.story, data: { ...text, imageNote: real.note }, background: real.data, brand, seed: seed + i }) });
+          continue;
+        }
+      }
       const clip = await stockClip(post, sc.visualPrompt || copy.visualPrompt, durations[i], seed + i, exclude);
       if (clip) {
         anyStock = true;
@@ -270,7 +327,8 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
       }
       // No footage: one still background per two scenes keeps generation cost low; others reuse it with a different move.
       if (i % 2 === 0 || !stillBg) {
-        stillBg = await backgroundFor(post, sc.visualPrompt || copy.visualPrompt, SIZES.story, seed + i, brand, exclude);
+        stillBg = await backgroundFor(post, sc.visualPrompt || copy.visualPrompt, SIZES.story, seed + i, brand, exclude, usedReal);
+        if (stillBg.asset.origin === "REAL_SCHOOL_PHOTO") usedReal.push(stillBg.asset.id);
         await attach(post.id, stillBg.asset.id, "source", i);
       }
       if (stillBg.note === AI_NOTE) anyAi = true; else if (stillBg.note) anyStock = true;
