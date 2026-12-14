@@ -132,7 +132,7 @@ After that they're marked **Missed** for you to reschedule, so nothing goes out 
 ## Memory and CPU limits
 
 The NAS is shared with the ERP and other apps, so every container has a cap (see `docker-compose.yml`):
-worker 1200 MB, api 512 MB, postgres 384 MB, redis 128 MB, backup 256 MB, web 64 MB, and the worker and api
-get one CPU core each. Reels are rendered one clip at a time with FFmpeg limited to 2 threads at low priority.
+worker 1200 MB, api 512 MB, postgres 384 MB, redis 128 MB, backup 256 MB, web 64 MB, and the worker and backup
+have a low CPU weight, so under load they yield to the ERP and other apps. Reels are rendered one clip at a time with FFmpeg limited to 2 threads at low priority.
 If a render ever needs more than the cap, only that render fails and is retried; the NAS stays responsive.
-On a server with more RAM you can raise the caps in `.env` (`WORKER_MEM_LIMIT=2g`, `WORKER_CPUS=2`, `FFMPEG_THREADS=4`).
+On a server with more RAM you can raise the caps in `.env` (`WORKER_MEM_LIMIT=2g`, `FFMPEG_THREADS=4`).

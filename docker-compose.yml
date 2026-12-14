@@ -26,9 +26,11 @@ services:
   postgres:
     image: postgres:16-alpine
     # Resource caps (all services together stay under ~2.3 GB) so this app can never starve the NAS.
+    # cpu_shares is a relative weight (default 1024): under load, the worker and backup yield CPU to
+    # everything else. (Hard "cpus:" limits are not supported by the Synology kernel.)
     # Override any of them in .env if the server has more room.
     mem_limit: ${POSTGRES_MEM_LIMIT:-384m}
-    cpus: ${POSTGRES_CPUS:-1.0}
+    cpu_shares: 1024
     environment:
       POSTGRES_USER: pmma
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -45,7 +47,7 @@ services:
   redis:
     image: redis:7-alpine
     mem_limit: ${REDIS_MEM_LIMIT:-128m}
-    cpus: ${REDIS_CPUS:-0.5}
+    cpu_shares: 1024
     # BullMQ needs noeviction; AOF keeps the transport queue across restarts
     # (PostgreSQL stays the source of truth for every job).
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
@@ -63,7 +65,7 @@ services:
     command: ["api"]
     mem_limit: ${API_MEM_LIMIT:-512m}
     memswap_limit: ${API_MEM_LIMIT:-512m}
-    cpus: ${API_CPUS:-1.0}
+    cpu_shares: 512
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
       interval: 30s
@@ -78,7 +80,7 @@ services:
     # fails (and is retried later); the rest of the NAS is unaffected.
     mem_limit: ${WORKER_MEM_LIMIT:-1200m}
     memswap_limit: ${WORKER_MEM_LIMIT:-1200m}
-    cpus: ${WORKER_CPUS:-1.0}
+    cpu_shares: 256
     environment:
       DATABASE_URL: postgresql://pmma:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/pmma
       REDIS_URL: redis://redis:6379/0
@@ -103,7 +105,7 @@ services:
   backup:
     image: postgres:16-alpine
     mem_limit: 256m
-    cpus: 0.5
+    cpu_shares: 256
     environment:
       PGHOST: postgres
       PGUSER: pmma
