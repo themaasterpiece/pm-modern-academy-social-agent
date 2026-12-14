@@ -87,6 +87,7 @@ async function verifyUrl(url: string | undefined): Promise<boolean> {
 
 export async function sandboxRoutes(app: FastifyInstance) {
   // The Graph API takes form-encoded POST bodies; Fastify only parses JSON by default.
+  app.addContentTypeParser("application/octet-stream", { parseAs: "buffer", bodyLimit: 1024 * 1024 * 1024 }, (_req, body, done) => done(null, body));
   app.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string" }, (_req, body, done) => {
     done(null, Object.fromEntries(new URLSearchParams(body as string)));
   });
@@ -232,9 +233,12 @@ export async function sandboxRoutes(app: FastifyInstance) {
     const c = sandbox.containers.get(videoId);
     if (!c) return fail(reply, 400, 100, "Unknown video id");
     const fileUrl = req.headers.file_url as string | undefined;
-    if (!(await verifyUrl(fileUrl))) return fail(reply, 400, 6000, "Could not fetch file_url");
+    const bytes = Buffer.isBuffer(req.body) ? req.body : null;
+    if (bytes) {
+      if (!bytes.length || Number(req.headers.file_size) !== bytes.length) return fail(reply, 400, 6000, "file_size does not match the uploaded bytes");
+    } else if (!(await verifyUrl(fileUrl))) return fail(reply, 400, 6000, "Could not fetch file_url");
     c.status = "UPLOADED";
-    c.params.file_url = fileUrl ?? "";
+    c.params.file_url = fileUrl ?? `upload:${bytes!.length}`;
     return { success: true };
   });
 

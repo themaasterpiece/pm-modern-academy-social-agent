@@ -52,8 +52,10 @@ async function parse(res: Response) {
     body = { raw: text.slice(0, 500) };
   }
   const err = (body as { error?: { message?: string; code?: number; error_subcode?: number; type?: string; fbtrace_id?: string; error_user_msg?: string } }).error;
+  // rupload.facebook.com reports failures as { debug_info: { type, message, retriable } }
+  const dbg = (body as { debug_info?: { message?: string; type?: string } }).debug_info;
   if (!res.ok || err) {
-    throw new MetaError(err?.error_user_msg || err?.message || `HTTP ${res.status}`, res.status, err?.code, err?.error_subcode, err?.type, err?.fbtrace_id);
+    throw new MetaError(err?.error_user_msg || err?.message || (dbg?.message ? `${dbg.type ?? "Upload"}: ${dbg.message}` : `HTTP ${res.status}`), res.status, err?.code, err?.error_subcode, err?.type, err?.fbtrace_id);
   }
   return body;
 }
@@ -81,4 +83,23 @@ export const graph = {
   get: <T = Record<string, unknown>>(path: string, params: Params = {}) => call("GET", `${graphBase()}/${path.replace(/^\//, "")}`, params) as Promise<T>,
   post: <T = Record<string, unknown>>(path: string, params: Params = {}) => call("POST", `${graphBase()}/${path.replace(/^\//, "")}`, params) as Promise<T>,
   raw: call,
+  /** Upload a whole file's bytes to a resumable-upload URL (rupload). Meta never has to fetch our server. */
+  async uploadBytes(url: string, bytes: Buffer, token: string) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 600_000);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        body: new Uint8Array(bytes),
+        signal: ctrl.signal,
+        headers: { Authorization: `OAuth ${token}`, offset: "0", file_size: String(bytes.length), "content-type": "application/octet-stream" },
+      });
+      return await parse(res);
+    } catch (err) {
+      if (err instanceof MetaError) throw err;
+      throw new MetaError(`Network error: ${(err as Error).message}`, 0);
+    } finally {
+      clearTimeout(timer);
+    }
+  },
 };

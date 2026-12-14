@@ -1,5 +1,5 @@
 import { prisma } from "../lib/db.js";
-import { publicUrl } from "../lib/storage.js";
+import { publicUrl, readMedia } from "../lib/storage.js";
 import { graph, MetaError, ruploadBase } from "./graph.js";
 import { tokenParams } from "./oauth.js";
 import { env } from "../config/env.js";
@@ -83,11 +83,15 @@ export async function publishFacebook(c: PublishContext): Promise<PublishResult>
       let videoId = c.job.containerId;
       if (!videoId) {
         const start = await graph.post<{ video_id: string; upload_url?: string }>(`${pageId}/video_reels`, { upload_phase: "start", ...t });
+        c.log("fb.reel.start", start);
+        // Send the bytes ourselves: Meta's URL fetcher (meta-externalagent) is refused by
+        // Cloudflare's managed robots.txt, which made file_url uploads fail with 422.
+        const up = env.META_MODE === "live" && start.upload_url ? start.upload_url : `${ruploadBase()}/${start.video_id}`;
+        await graph.uploadBytes(up, await readMedia(video), c.token);
+        c.log("fb.reel.uploaded", { videoId: start.video_id });
+        // Only remember the video once it is uploaded, so a retry never "finishes" an empty upload.
         videoId = start.video_id;
         await saveProgress(c.job.id, { containerId: videoId });
-        c.log("fb.reel.start", start);
-        await graph.raw("POST", `${ruploadBase()}/${videoId}`, {}, { Authorization: `OAuth ${c.token}`, file_url: publicUrl(video) });
-        c.log("fb.reel.uploaded", { videoId });
       }
       const fin = await graph.post<{ success: boolean; post_id?: string }>(`${pageId}/video_reels`, { upload_phase: "finish", video_id: videoId, video_state: "PUBLISHED", description: c.caption, ...t });
       c.log("fb.reel.finish", fin);
