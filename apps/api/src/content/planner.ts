@@ -188,19 +188,54 @@ export async function applyAdmissionCampaign(from = new Date(), days?: number): 
   let added = 0;
   const target = camp.postsPerWeek ?? 0;
   if (target > 0) {
-    // Week by week (Mon–Sun, IST), top up to the campaign's posts per week.
+    // Week by week (Mon–Sun, IST): about postsPerWeek admissions posts, at most one a day, spread over the week.
+    // A week only partly inside the planning horizon gets its share pro rata, so the first planned day of a new
+    // week doesn't take the whole week's quota (Ravi saw three on one Monday).
     for (let w = toIst(start).startOf("week"); w.toJSDate() < end; w = w.plus({ weeks: 1 })) {
       const ws = new Date(Math.max(w.toJSDate().getTime(), start.getTime())), we = new Date(Math.min(w.plus({ weeks: 1 }).toJSDate().getTime(), end.getTime()));
-      const have = await prisma.contentPost.count({ where: { category: "ADMISSIONS", scheduledAt: { gte: ws, lt: we }, status: { notIn: ["CANCELLED", "REJECTED"] } } });
-      if (have >= target) continue;
-      const candidates = await prisma.contentPost.findMany({
-        where: { status: "DRAFT", category: { notIn: ["ADMISSIONS"] }, occasion: null, campaignId: null, scheduledAt: { gte: ws, lt: we } },
-        orderBy: { scheduledAt: "asc" },
-      });
-      // Spread the new admissions posts across the week instead of taking the first slots.
-      const need = Math.min(target - have, candidates.length);
-      for (let k = 0; k < need; k++) {
-        const p = candidates[Math.floor(((k + 0.5) * candidates.length) / need)];
+      const coveredDays = Math.min(7, Math.max(0, (we.getTime() - ws.getTime()) / 86400_000));
+      const quota = coveredDays >= 6.9 ? target : Math.round((target * coveredDays) / 7);
+      const posts = await prisma.contentPost.findMany({ where: { scheduledAt: { gte: ws, lt: we }, status: { notIn: ["CANCELLED", "REJECTED"] } }, orderBy: { scheduledAt: "asc" } });
+      const day = (d: Date) => toIst(d).toISODate()!;
+      const use = new Map<string, number>();
+      for (const p of posts) if (p.category !== "ADMISSIONS") use.set(p.category, (use.get(p.category) ?? 0) + 1);
+      const swapTo = () => {
+        const c = (["SCHOOL_LIFE", "ACADEMIC", "PARENT_EDUCATION", "PARENT_TRUST", "LOCAL", "BRAND"] as const).reduce((m, c) => ((use.get(c) ?? 0) < (use.get(m) ?? 0) ? c : m));
+        use.set(c, (use.get(c) ?? 0) + 1);
+        return c;
+      };
+      // 1. Trim: a second admissions draft on the same day, or more than the week's quota, goes back to the normal mix.
+      const adm = posts.filter((p) => p.category === "ADMISSIONS");
+      const seenDay = new Set<string>();
+      let keep = 0;
+      for (const p of adm) {
+        const editable = p.status === "DRAFT" && !p.occasion && !p.campaignId;
+        const dup = seenDay.has(day(p.scheduledAt!));
+        if (editable && (dup || keep >= quota)) {
+          const c = swapTo();
+          await prisma.contentPost.update({ where: { id: p.id }, data: { category: c, title: `${c.toLowerCase().replace("_", " ")} ${p.format.toLowerCase()}`, admissionCampaignId: null } });
+          await prisma.calendarSlot.updateMany({ where: { postId: p.id }, data: { category: c } });
+          p.category = c;
+          continue;
+        }
+        seenDay.add(day(p.scheduledAt!));
+        keep++;
+      }
+      // 2. Top up: one per free day, days spaced evenly through the week, rotating the format.
+      const need = quota - keep;
+      if (need <= 0) continue;
+      const byDay = new Map<string, typeof posts>();
+      for (const p of posts) {
+        if (p.status !== "DRAFT" || p.category === "ADMISSIONS" || p.occasion || p.campaignId || seenDay.has(day(p.scheduledAt!))) continue;
+        byDay.set(day(p.scheduledAt!), [...(byDay.get(day(p.scheduledAt!)) ?? []), p]);
+      }
+      const days = [...byDay.keys()];
+      const n = Math.min(need, days.length);
+      const usedFormats: string[] = adm.filter((p) => p.category === "ADMISSIONS").map((p) => p.format);
+      for (let k = 0; k < n; k++) {
+        const slots = byDay.get(days[Math.floor(((k + 0.5) * days.length) / n)])!;
+        const p = slots.find((x) => !usedFormats.includes(x.format)) ?? slots[k % slots.length];
+        usedFormats.push(p.format);
         await prisma.contentPost.update({ where: { id: p.id }, data: { category: "ADMISSIONS", title: `admissions ${p.format.toLowerCase()}`, admissionCampaignId: camp.id } });
         await prisma.calendarSlot.updateMany({ where: { postId: p.id }, data: { category: "ADMISSIONS" } });
         added++;

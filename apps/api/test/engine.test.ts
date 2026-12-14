@@ -1,3 +1,4 @@
+import { DateTime } from "luxon";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import sharp from "sharp";
 import { prisma } from "../src/lib/db.js";
@@ -38,6 +39,26 @@ describe("calendar planning", () => {
     await prisma.admissionCampaign.update({ where: { id: camp.id }, data: { approved: false } });
     await applyAdmissionCampaign(new Date(), 7);
     expect(await prisma.contentPost.count({ where: { admissionCampaignId: camp.id, status: "DRAFT" } })).toBe(0);
+    await prisma.contentPost.deleteMany({});
+    await prisma.calendarSlot.deleteMany({});
+    await prisma.admissionCampaign.delete({ where: { id: camp.id } });
+  });
+
+  it("spreads admission posts: at most one a day and about posts-per-week, pro rata for a part week", async () => {
+    await planAhead(10);
+    const camp = await prisma.admissionCampaign.create({ data: { name: "Spread test", academicYear: "2027-28", segment: "all", postsPerWeek: 3, approved: true, active: true } });
+    await applyAdmissionCampaign(new Date(), 10);
+    const adm = await prisma.contentPost.findMany({ where: { category: "ADMISSIONS", status: { notIn: ["CANCELLED", "REJECTED"] } } });
+    const perDay = new Map<string, number>(), perWeek = new Map<string, number>();
+    for (const p of adm) {
+      const d = DateTime.fromJSDate(p.scheduledAt!).setZone("Asia/Kolkata");
+      perDay.set(d.toISODate()!, (perDay.get(d.toISODate()!) ?? 0) + 1);
+      perWeek.set(d.startOf("week").toISODate()!, (perWeek.get(d.startOf("week").toISODate()!) ?? 0) + 1);
+    }
+    expect(Math.max(...perDay.values())).toBe(1);
+    expect(Math.max(...perWeek.values())).toBeLessThanOrEqual(3);
+    // Running it again changes nothing.
+    expect((await applyAdmissionCampaign(new Date(), 10)).admissionsAdded).toBe(0);
     await prisma.contentPost.deleteMany({});
     await prisma.calendarSlot.deleteMany({});
     await prisma.admissionCampaign.delete({ where: { id: camp.id } });
