@@ -159,7 +159,10 @@ export function artDirection(input: {
   for (const [re, q] of QUERY_RULES) {
     if (re.test(input.scene)) { queries.push(q); if (queries.length >= 2) break; }
   }
-  for (const q of CATEGORY_QUERY[input.category]) if (!queries.includes(q)) queries.push(q);
+  // Generic category searches ("children playing" for School life) only when the scene itself gave nothing to
+  // search for; otherwise a science scene could end up with playground footage. When the scene's own searches
+  // run dry, the AI image (which follows the scene exactly) is used instead.
+  if (!queries.length) for (const q of CATEGORY_QUERY[input.category]) if (!queries.includes(q)) queries.push(q);
 
   return { prompt, negativePrompt: NEGATIVE, stockQueries: queries.slice(0, 4), shot };
 }
