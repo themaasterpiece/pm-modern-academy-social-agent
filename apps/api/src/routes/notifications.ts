@@ -2,7 +2,9 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { audit } from "../lib/audit.js";
-import { requireAuth } from "../auth/session.js";
+import { extendSession, requireAuth } from "../auth/session.js";
+import { vapidKeys } from "../notify/push.js";
+import { wahaConfigured } from "../notify/waha.js";
 import { NOTIFY_EVENTS, sendTestTo } from "../notify/index.js";
 import { emailConfigured } from "../notify/email.js";
 import { badRequest } from "../lib/errors.js";
@@ -20,7 +22,54 @@ function validateTarget(kind: string, target: string) {
   if (kind === "whatsapp" && !/^\+?[1-9]\d{9,14}$/.test(target.replace(/[\s-]/g, ""))) throw badRequest("Enter a phone number with country code, e.g. +91XXXXXXXXXX");
 }
 
+/** Push subscriptions are stored as JSON; show "Phone (Chrome, added 14 Dec)" instead. */
+function phoneLabel(target: string): string {
+  try {
+    const t = JSON.parse(target) as { endpoint: string; label?: string };
+    return t.label ?? `Phone (${new URL(t.endpoint).hostname})`;
+  } catch { return "Phone"; }
+}
+
+const PUSH_EVENTS = ["approval_needed", "publish_failed", "token_expiry"];
+
 export async function notificationRoutes(app: FastifyInstance) {
+  /** Phone approval app: public key for the browser's push subscription. */
+  app.get("/push/key", { preHandler: requireAuth() }, async () => ({ publicKey: (await vapidKeys()).publicKey }));
+
+  /**
+   * Registers this phone for approval alerts and keeps it signed in for 90 days, so a tap on an alert opens
+   * the approval screen directly. Only people who can approve posts can register.
+   */
+  app.post("/push/subscribe", { preHandler: requireAuth("content:approve") }, async (req, reply) => {
+    const b = parse(z.object({
+      subscription: z.object({ endpoint: z.string().url().max(1000), keys: z.object({ p256dh: z.string().max(200), auth: z.string().max(100) }) }),
+      label: z.string().max(80).optional(),
+    }), req.body);
+    const label = `${b.label ?? "Phone"} · ${req.user!.name}`;
+    const target = JSON.stringify({ endpoint: b.subscription.endpoint, keys: b.subscription.keys, label, userId: req.user!.id });
+    await prisma.notificationChannel.deleteMany({ where: { kind: "push", target: { contains: JSON.stringify(b.subscription.endpoint) } } });
+    await prisma.notificationChannel.create({ data: { kind: "push", target, events: PUSH_EVENTS, enabled: true } });
+    await extendSession(req, reply, 90);
+    await audit({ userId: req.user!.id, action: "push.subscribed", details: { label } });
+    return { ok: true };
+  });
+
+  app.post("/push/unsubscribe", { preHandler: requireAuth() }, async (req) => {
+    const b = parse(z.object({ endpoint: z.string().url().max(1000) }), req.body);
+    const r = await prisma.notificationChannel.deleteMany({ where: { kind: "push", target: { contains: JSON.stringify(b.endpoint) } } });
+    return { removed: r.count };
+  });
+
+  /** Sends a test alert to this phone. */
+  app.post("/push/test", { preHandler: requireAuth() }, async (req) => {
+    const b = parse(z.object({ endpoint: z.string().url().max(1000) }), req.body);
+    const ch = await prisma.notificationChannel.findFirst({ where: { kind: "push", target: { contains: JSON.stringify(b.endpoint) } } });
+    if (!ch) throw badRequest("This phone is not registered for alerts yet");
+    const { sendPush } = await import("../notify/push.js");
+    await sendPush(ch.target, { event: "system", title: "Alerts are working ✅", body: "You'll get a notification like this when a post is ready for approval.", data: { url: "/m" } });
+    return { ok: true };
+  });
+
   app.get("/notifications", { preHandler: requireAuth() }, async (req) => {
     const q = parse(z.object({ unread: z.coerce.boolean().optional(), severity: z.enum(["info", "warning", "critical"]).optional(), limit: z.coerce.number().int().min(1).max(200).default(50), before: z.string().datetime({ offset: true }).optional() }), req.query);
     const where = { ...(q.unread ? { readAt: null } : {}), ...(q.severity ? { severity: q.severity } : {}), ...(q.before ? { createdAt: { lt: new Date(q.before) } } : {}) };
@@ -42,10 +91,10 @@ export async function notificationRoutes(app: FastifyInstance) {
   });
 
   app.get("/notification-channels", { preHandler: requireAuth("settings:edit") }, async () => ({
-    channels: await prisma.notificationChannel.findMany({ orderBy: { createdAt: "asc" } }),
+    channels: (await prisma.notificationChannel.findMany({ orderBy: { createdAt: "asc" } })).map((c) => (c.kind === "push" ? { ...c, target: phoneLabel(c.target) } : c)),
     events: NOTIFY_EVENTS,
     emailConfigured: emailConfigured(),
-    whatsappConfigured: false,
+    whatsappConfigured: wahaConfigured(),
   }));
 
   app.post("/notification-channels", { preHandler: requireAuth("settings:edit") }, async (req) => {

@@ -42,6 +42,17 @@ export async function createSession(req: FastifyRequest, reply: FastifyReply, us
   return { csrfToken: csrf, expiresAt };
 }
 
+/** Keeps the current session (e.g. on a trusted phone) signed in for `days` days. */
+export async function extendSession(req: FastifyRequest, reply: FastifyReply, days: number) {
+  const cookie = req.cookies[SESSION_COOKIE];
+  if (!req.sessionId || !cookie) return;
+  const unsigned = req.unsignCookie(cookie);
+  if (!unsigned.valid || !unsigned.value) return;
+  const expiresAt = new Date(Date.now() + days * 86400_000);
+  await prisma.session.update({ where: { id: req.sessionId }, data: { expiresAt } });
+  reply.setCookie(SESSION_COOKIE, unsigned.value, { httpOnly: true, secure: env.COOKIE_SECURE || isProd, sameSite: "lax", path: "/", expires: expiresAt, signed: true });
+}
+
 export async function destroySession(req: FastifyRequest, reply: FastifyReply) {
   if (req.sessionId) await prisma.session.deleteMany({ where: { id: req.sessionId } });
   reply.clearCookie(SESSION_COOKIE, { path: "/" });

@@ -22,11 +22,12 @@ import { Publishing } from "./pages/Publishing";
 import { Settings } from "./pages/Settings";
 import { Users } from "./pages/Users";
 import { Upload } from "./pages/Upload";
+import { Mobile } from "./pages/Mobile";
 
-function Protected({ children, staffOk = false }: { children: ReactNode; staffOk?: boolean }) {
+function Protected({ children, staffOk = false, next }: { children: ReactNode; staffOk?: boolean; next?: string }) {
   const { me, loading } = useAuth();
   if (loading) return <Loading />;
-  if (!me) return <Navigate to={staffOk ? "/login?next=/upload" : "/login"} replace />;
+  if (!me) return <Navigate to={staffOk ? "/login?next=/upload" : next ? `/login?next=${encodeURIComponent(next)}` : "/login"} replace />;
   // Staff uploaders only have the phone upload page.
   if (me.user.role === "UPLOADER" && !staffOk) return <Navigate to="/upload" replace />;
   return <>{children}</>;
@@ -35,6 +36,7 @@ function Protected({ children, staffOk = false }: { children: ReactNode; staffOk
 const router = createBrowserRouter([
   { path: "/login", element: <Login /> },
   { path: "/upload", element: <Protected staffOk><Upload /></Protected> },
+  { path: "/m", element: <Protected next={window.location.pathname + window.location.search}><Mobile /></Protected> },
   {
     path: "/",
     element: <Protected><Layout /></Protected>,

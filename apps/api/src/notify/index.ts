@@ -1,6 +1,8 @@
 import { prisma } from "../lib/db.js";
 import { logger } from "../lib/logger.js";
 import { emailConfigured, sendEmail } from "./email.js";
+import { payloadFor, sendPush } from "./push.js";
+import { sendWaha, wahaConfigured } from "./waha.js";
 
 export type NotifyEvent =
   | "daily_summary" | "publish_failed" | "token_expiry" | "ai_failure" | "competitor_report"
@@ -8,6 +10,7 @@ export type NotifyEvent =
 
 export interface NotifyInput {
   event: NotifyEvent;
+  /** data.postId / data.url / data.image are used by phone push and WhatsApp alerts. */
   severity?: "info" | "warning" | "critical";
   title: string;
   body: string;
@@ -35,9 +38,15 @@ const senders: Record<string, ChannelSender> = {
   },
   whatsapp: {
     kind: "whatsapp",
-    async send() {
-      throw new Error("WhatsApp channel not configured (needs an authorised WhatsApp Business API provider)");
+    async send(target, n) {
+      if (!wahaConfigured()) throw new Error("WhatsApp is not configured (set WAHA_URL and WAHA_API_KEY in .env)");
+      const p = payloadFor(n);
+      await sendWaha(target, `*${n.title}*\n${n.body}\n\n${p.url}`);
     },
+  },
+  push: {
+    kind: "push",
+    send: sendPush,
   },
 };
 

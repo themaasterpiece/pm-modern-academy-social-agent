@@ -269,6 +269,31 @@ describe("safety policy", () => {
   });
 });
 
+describe("phone approvals", () => {
+  it("gives the push key, registers a phone and lists it without exposing the subscription", async () => {
+    const k = await api(owner).get("/api/push/key");
+    expect(k.json().publicKey).toMatch(/^[A-Za-z0-9_-]{80,}$/);
+    const sub = { endpoint: "https://push.example.invalid/send/abc", keys: { p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM", auth: "tBHItJI5svbpez7KI4CCXg" } };
+    const r = await api(owner).post("/api/push/subscribe", { subscription: sub, label: "Android Chrome" });
+    expect(r.statusCode).toBe(200);
+    expect(String(r.headers["set-cookie"])).toMatch(/pmma_sid=/);
+    const list = await api(owner).get("/api/notification-channels");
+    const push = list.json().channels.find((c: { kind: string }) => c.kind === "push");
+    expect(push.target).toContain("Android Chrome");
+    expect(push.target).not.toContain("p256dh");
+    expect((await api(owner).post("/api/push/unsubscribe", { endpoint: sub.endpoint })).json().removed).toBe(1);
+  });
+
+  it("a generated post waiting for approval creates an alert that links to the phone screen", async () => {
+    await updateSettings({ operatingMode: "approval" });
+    const d = await prisma.contentPost.create({ data: { title: "Draft", category: "PARENT_EDUCATION", format: "IMAGE", platforms: ["FACEBOOK", "INSTAGRAM"], status: "GENERATING", scheduledAt: new Date(Date.now() + 86400_000) } });
+    const p = await generatePost(d.id);
+    expect(p.status).toBe("PENDING_APPROVAL");
+    const n = await prisma.notification.findFirst({ where: { event: "approval_needed", dedupeKey: { startsWith: `ready:${p.id}:` } } });
+    expect((n!.data as { url: string }).url).toBe(`/m?post=${p.id}`);
+  });
+});
+
 describe("admissions", () => {
   it("accepts the academic year written as 2027-2028", async () => {
     const c = await api(owner).post("/api/admissions", { name: "Admissions 2027 -2028", academicYear: "2027-2028", segment: "all", classes: [{ className: "Nursery - UKG", seatsStatus: "open" }] });

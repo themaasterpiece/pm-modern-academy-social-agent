@@ -37,6 +37,9 @@ const schema = z.object({
   META_GRAPH_VERSION: z.string().default("v26.0"),
   META_SANDBOX_URL: z.string().optional(),
 
+  WAHA_URL: z.string().url().optional(),
+  WAHA_API_KEY: z.string().optional(),
+  WAHA_SESSION: z.string().default("default"),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().default(587),
   SMTP_USER: z.string().optional(),

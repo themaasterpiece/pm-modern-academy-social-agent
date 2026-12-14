@@ -13,7 +13,8 @@ import { prisma } from "../lib/db.js";
 import { sha256 } from "../lib/crypto.js";
 import { logger } from "../lib/logger.js";
 import { getSettings } from "../lib/settings.js";
-import { readMedia, saveMedia } from "../lib/storage.js";
+import { publicUrl, readMedia, saveMedia } from "../lib/storage.js";
+import { toIst } from "../lib/time.js";
 import { audit } from "../lib/audit.js";
 import { notify } from "../notify/index.js";
 import type { ContentPost, MediaAsset, Platform } from "../generated/prisma/client.js";
@@ -351,6 +352,8 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
   return finals;
 }
 
+const FORMAT_WORD: Record<string, string> = { IMAGE: "Image post", CAROUSEL: "Carousel", REEL: "Reel", STORY: "Story" };
+
 export function contentHashOf(captionFb: string | null, captionIg: string | null, headline: string | null): string {
   const n = (s: string | null) => (s ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   return sha256(`${n(captionFb)}|${n(captionIg)}|${n(headline)}`);
@@ -418,8 +421,18 @@ export async function generatePost(postId: string, opts: { userId?: string; rege
     await snapshotVersion(post.id, "ai", opts.regenerate ? "regenerated" : "generated", opts.userId);
     await recordHashtagUse(igTags);
     if (!needsApproval) post = await schedulePublishing(post.id);
-    else if (settings.operatingMode === "autonomous" && safety.status !== "passed") {
-      await notify({ event: "approval_needed", severity: "warning", title: `Post needs review: ${post.title}`, body: `The safety policy ${safety.status} this post: ${safety.issues.map((i) => i.message).join(" ")}`, data: { postId } });
+    else {
+      // Phone alert (and in-app notification): tapping it opens the approval screen at this post.
+      const thumb = mediaRows.find((m) => m.role === "cover") ?? mediaRows.find((m) => m.role === "final" && m.media.mimeType.startsWith("image/"));
+      const when = post.scheduledAt ? ` · goes out ${toIst(post.scheduledAt).toFormat("ccc d LLL, h:mm a")}` : "";
+      const flagged = safety.status !== "passed";
+      await notify({
+        event: "approval_needed", severity: flagged ? "warning" : "info",
+        title: flagged ? `Check before approving: ${post.title}` : `Ready to approve: ${post.title}`,
+        body: flagged ? `Safety check ${safety.status}: ${safety.issues.map((i) => i.message).join(" ")}` : `${FORMAT_WORD[post.format] ?? "Post"}${when}. Tap to see it and approve.`,
+        data: { postId, url: `/m?post=${postId}`, image: thumb ? publicUrl(thumb.media) : undefined },
+        dedupeKey: `ready:${postId}:${post.version}`,
+      });
     }
     await prisma.generationJob.update({ where: { id: job.id }, data: { status: "SUCCEEDED", finishedAt: new Date(), provider: copy.provider, model: copy.model, costUsd: copy.costUsd, output: { finals: finals.map((f) => f.id), safety: safety.status } } });
     void platforms;
