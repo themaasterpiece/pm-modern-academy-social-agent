@@ -1,5 +1,5 @@
 import { esc, fontFamily, readableOn, rgba, SHADOW_DEF, textBlock } from "./svg.js";
-import { cardColours, DEFAULT_LOOK, headFont, photoLayoutSvg, type Look } from "./looks.js";
+import { cardColours, cardLogoSlot, contactText, DEFAULT_LOOK, headFont, lockup, photoLayoutSvg, type Look } from "./looks.js";
 
 export interface BrandContext {
   primary: string;
@@ -13,6 +13,12 @@ export interface BrandContext {
   website?: string | null;
   footerText?: string | null;
   hasLogo: boolean;
+  /** Width ÷ height of the (cleaned, trimmed) logo image. */
+  logoAspect?: number;
+  address?: string | null;
+  whatsapp?: string | null;
+  /** Colour of the school name in the lockup (default: brand accent red). */
+  nameColor?: string;
   latinFont: string;
   hindiFont: string;
 }
@@ -89,15 +95,9 @@ export function shade(hex: string, pct: number): string {
   return `#${((r << 16) | (g << 8) | bl).toString(16).padStart(6, "0")}`;
 }
 
-/** Wordmark shown when no logo image is uploaded (logo image is composited separately when present). */
-function wordmark(b: BrandContext, x: number, y: number, onDark: boolean): string {
-  if (b.hasLogo) return "";
-  const fg = onDark ? "#FFFFFF" : b.primary;
-  const bg = onDark ? rgba("#000000", 0.25) : rgba("#FFFFFF", 0.85);
-  const w = Math.max(360, b.schoolName.length * 22);
-  return `<g><rect x="${x}" y="${y}" rx="30" width="${w}" height="60" fill="${bg}"/>
-    <circle cx="${x + 30}" cy="${y + 30}" r="16" fill="${b.secondary}"/>
-    <text x="${x + 58}" y="${y + 40}" font-family="${fontFamily(b.schoolName, b.latinFont, b.hindiFont)}" font-size="28" font-weight="700" fill="${fg}">${esc(b.schoolName)}</text></g>`;
+/** Brand lockup (logo + big red school name) for the text-only templates. */
+function wordmark(b: BrandContext, s: Size, template: string, onDark: boolean): string {
+  return lockup(b, cardLogoSlot(template, s), s, onDark);
 }
 
 function badge(text: string, x: number, y: number, b: BrandContext): string {
@@ -118,11 +118,12 @@ function ctaPill(text: string, x: number, y: number, b: BrandContext, anchor: "s
 }
 
 function contactStrip(b: BrandContext, s: Size, onDark = true): string {
-  const parts = [b.footerText || b.schoolName, b.phone, b.website?.replace(/^https?:\/\//, "")].filter(Boolean).join("  •  ");
+  const text = contactText(b);
+  if (!text) return "";
   const y = s.height - 64;
   const fg = onDark ? "#FFFFFF" : b.text;
   return `<rect x="0" y="${y - 6}" width="${s.width}" height="70" fill="${onDark ? rgba("#000000", 0.35) : rgba(b.primary, 0.08)}"/>
-    <text x="${s.width / 2}" y="${y + 38}" text-anchor="middle" font-family="${fontFamily(parts, b.latinFont, b.hindiFont)}" font-size="26" font-weight="500" fill="${fg}">${esc(parts)}</text>`;
+    <text x="${s.width / 2}" y="${y + 38}" text-anchor="middle" font-family="${fontFamily(text, b.latinFont, b.hindiFont)}" font-size="27" font-weight="700" fill="${fg}">${esc(text)}</text>`;
 }
 
 function wrapSvg(s: Size, b: BrandContext, body: string): string {
@@ -156,11 +157,11 @@ function cardPattern(s: Size, b: BrandContext, layout: string, dark: boolean): s
 }
 
 /** Small, legible corner note (top-right) for AI-generated or stock backgrounds. */
-export function imageNoteSvg(note: string, s: Size, b: BrandContext, corner: "tr" | "tl" | "br" = "tr"): string {
+export function imageNoteSvg(note: string, s: Size, b: BrandContext, corner: "tr" | "tl" | "br" | "under" = "tr", underY = 0): string {
   const size = 20;
   const w = Math.round(note.length * size * 0.55 + 28);
   const x = corner === "tl" ? M - 20 : s.width - M - w + 20;
-  const y = corner === "br" ? s.height - (s.height >= 1900 ? 330 : 40) - 30 : s.height >= 1900 ? 232 : 40;
+  const y = corner === "under" ? underY : corner === "br" ? s.height - (s.height >= 1900 ? 330 : 40) - 30 : s.height >= 1900 ? 232 : 40;
   return `<g><rect x="${x}" y="${y}" rx="15" width="${w}" height="30" fill="${rgba("#000000", 0.38)}"/>
     <text x="${x + w / 2}" y="${y + 21}" text-anchor="middle" font-family="${fontFamily(note, b.latinFont, b.hindiFont)}" font-size="${size}" font-weight="500" fill="#FFFFFF" fill-opacity="0.92">${esc(note)}</text></g>`;
 }
@@ -184,7 +185,7 @@ export function renderTemplateSvg(name: TemplateName, s: Size, d: TemplateData, 
       const headline = hf.upper ? d.headline.toUpperCase() : d.headline;
       let body = `<defs><linearGradient id="cardGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${cc.bg}"/><stop offset="1" stop-color="${cc.bg2}"/></linearGradient></defs>
         <rect width="${s.width}" height="${s.height}" fill="url(#cardGrad)"/>${cardPattern(s, b, look.layout, cc.dark)}`;
-      body += wordmark(b, M, M, cc.dark);
+      body += wordmark(b, s, name, cc.dark);
       let y = M + 120;
       if (name === "carousel_content" && d.slideNumber) {
         body += `<text x="${M}" y="${y + 120}" font-family="'Noto Serif Display', serif" font-size="150" font-weight="700" fill="${cc.accent}">${String(d.slideNumber).padStart(2, "0")}</text>`;
@@ -221,7 +222,7 @@ export function renderTemplateSvg(name: TemplateName, s: Size, d: TemplateData, 
       const hf = headFont(look, d.headline, b);
       let body = `<rect width="${s.width}" height="${s.height}" fill="${look.tone === "warm" ? "#FBF5EA" : b.background}"/>
         <rect x="0" y="0" width="${s.width}" height="${s.height * 0.42}" fill="${cc.bg}"/>
-        <rect x="0" y="${s.height * 0.42}" width="${s.width}" height="10" fill="${b.secondary}"/>${wordmark(b, M, M, true)}`;
+        <rect x="0" y="${s.height * 0.42}" width="${s.width}" height="10" fill="${b.secondary}"/>${wordmark(b, s, name, true)}`;
       const head = textBlock({ text: hf.upper ? d.headline.toUpperCase() : d.headline, x: s.width / 2, y: s.height * 0.16, maxWidth: W, maxLines: 3, maxSize: 72, minSize: 44, color: "#FFFFFF", weight: hf.weight, anchor: "middle", family: hf.family });
       body += head.svg;
       let y = s.height * 0.5;
@@ -238,7 +239,7 @@ export function renderTemplateSvg(name: TemplateName, s: Size, d: TemplateData, 
       let body = `<rect y="${s.height * 0.42}" width="${s.width}" height="${s.height * 0.58}" fill="${b.primary}"/>
         <path d="M0 ${s.height * 0.40} L ${s.width} ${s.height * 0.34} L ${s.width} ${s.height * 0.46} L 0 ${s.height * 0.50} Z" fill="${b.secondary}"/>
         <text x="${s.width / 2}" y="${s.height * 0.445}" text-anchor="middle" font-family="Noto Sans" font-size="64" font-weight="900" letter-spacing="4" fill="${readableOn(b.secondary)}" transform="rotate(-3 ${s.width / 2} ${s.height * 0.43})">ADMISSIONS OPEN${d.academicYear ? ` ${esc(d.academicYear)}` : ""}</text>`;
-      body += wordmark(b, M, M, true);
+      body += wordmark(b, s, name, true);
       let y = s.height * 0.53;
       const head = textBlock({ text: d.headline, x: s.width / 2, y, maxWidth: W, maxLines: 2, maxSize: 60, minSize: 40, color: "#FFFFFF", weight: 800, anchor: "middle", family: fam(d.headline) });
       body += head.svg;
@@ -270,7 +271,7 @@ export function renderTemplateSvg(name: TemplateName, s: Size, d: TemplateData, 
     case "festival": {
       let body = `<rect width="${s.width}" height="${s.height}" fill="url(#vignette)"/>
         <rect x="${M / 2}" y="${M / 2}" width="${s.width - M}" height="${s.height - M}" rx="24" fill="none" stroke="${b.secondary}" stroke-width="6"/>`;
-      body += wordmark(b, M, M, true);
+      body += wordmark(b, s, name, true);
       const head = textBlock({ text: d.headline, x: s.width / 2, y: s.height * 0.38, maxWidth: W - 40, maxLines: 3, maxSize: 96, minSize: 56, color: "#FFFFFF", weight: 800, anchor: "middle", shadow: true, family: fam(d.headline) });
       body += head.svg;
       if (d.subtext) {
@@ -284,7 +285,7 @@ export function renderTemplateSvg(name: TemplateName, s: Size, d: TemplateData, 
       let body = `<rect width="${s.width}" height="${s.height}" fill="${b.background}"/>
         <rect x="0" y="0" width="24" height="${s.height}" fill="${b.primary}"/>
         <text x="${M}" y="${M + 230}" font-family="Noto Serif" font-size="320" font-weight="700" fill="${rgba(b.secondary, 0.55)}">“</text>`;
-      body += wordmark(b, s.width - 460, M, false);
+      body += wordmark(b, s, name, false);
       const q = textBlock({ text: d.headline, x: M + 20, y: s.height * 0.3, maxWidth: W - 40, maxLines: 6, maxSize: 64, minSize: 38, color: b.text, weight: 600, lineHeight: 1.3, family: d.headline.match(/[ऀ-ॿ]/) ? fam(d.headline) : "'Noto Serif', serif" });
       body += q.svg;
       if (d.attribution) body += `<text x="${M + 20}" y="${s.height * 0.3 + q.height + 70}" font-family="${fam(d.attribution)}" font-size="34" font-weight="700" fill="${b.primary}">— ${esc(d.attribution)}</text>`;
@@ -299,7 +300,7 @@ export function renderTemplateSvg(name: TemplateName, s: Size, d: TemplateData, 
         const x = (i * 397) % s.width, y = (i * 211) % (s.height * 0.5);
         body += `<rect x="${x}" y="${y}" width="14" height="28" rx="4" fill="${[b.secondary, b.accent, "#FFFFFF"][i % 3]}" opacity="0.85" transform="rotate(${(i * 37) % 90} ${x} ${y})"/>`;
       }
-      body += wordmark(b, M, M, true);
+      body += wordmark(b, s, name, true);
       if (d.label) body += badge(d.label, M, s.height * 0.58 + 40, b);
       const head = textBlock({ text: d.headline, x: M, y: s.height * 0.58 + 110, maxWidth: W, maxLines: 3, maxSize: 70, minSize: 44, color: "#FFFFFF", weight: 800, family: fam(d.headline) });
       body += head.svg;

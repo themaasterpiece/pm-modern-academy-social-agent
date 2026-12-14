@@ -12,6 +12,25 @@ interface GeminiResponse {
 
 export const GEMINI_DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite";
 
+/** Delays (ms) between retries when Gemini answers 503 "high demand" or 429. Tests can shorten them. */
+export const geminiRetry = { delaysMs: [4000, 12000] };
+
+/**
+ * Gemini's free tier often answers 503 "model overloaded" for a few seconds at a time.
+ * Without a retry the post falls back to the plain template copy, so wait and try again first.
+ */
+async function withBusyRetry<T>(fn: () => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const status = err instanceof ProviderError ? err.status : undefined;
+      if (i >= geminiRetry.delaysMs.length || (status !== 503 && status !== 429 && status !== 500)) throw err;
+      await new Promise((r) => setTimeout(r, geminiRetry.delaysMs[i]));
+    }
+  }
+}
+
 export const geminiTextProvider: TextProvider = {
   name: "gemini",
   async generate<T>(req: TextRequest<T>, ctx: ProviderContext): Promise<TextResult<T>> {
@@ -29,11 +48,11 @@ export const geminiTextProvider: TextProvider = {
         },
         ...(req.webSearch ? { tools: [{ google_search: {} }] } : {}),
       };
-      const data = await httpJson<GeminiResponse>("gemini", `${(ctx.extra?.baseUrl as string) || BASE}/models/${model}:generateContent`, {
+      const data = await withBusyRetry(() => httpJson<GeminiResponse>("gemini", `${(ctx.extra?.baseUrl as string) || BASE}/models/${model}:generateContent`, {
         method: "POST",
         headers: { "content-type": "application/json", "x-goog-api-key": ctx.apiKey! },
         body: JSON.stringify(body),
-      });
+      }));
       if (data.promptFeedback?.blockReason) throw new ProviderError("gemini", `Blocked: ${data.promptFeedback.blockReason}`, false);
       const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("").trim();
       if (!text) throw new ProviderError("gemini", "Empty response", true);

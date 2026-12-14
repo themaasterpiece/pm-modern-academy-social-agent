@@ -3,27 +3,24 @@ import { prisma } from "../lib/db.js";
 import { readMedia } from "../lib/storage.js";
 import { imageNoteSvg, renderTemplateSvg, TEMPLATE_INFO, type BrandContext, type Size, type TemplateData, type TemplateName } from "./templates.js";
 import { renderIllustration } from "./illustration.js";
-import { DEFAULT_LOOK, photoMeta } from "./looks.js";
+import { cardLogoSlot, DEFAULT_LOOK, lockupGeometry, photoMeta } from "./looks.js";
+import { cleanLogo } from "./logo.js";
 
 const PHOTO_TEMPLATES = new Set<TemplateName>(["photo_headline", "carousel_cover", "story"]);
 
-/** Logo layer: position follows the post's look for photo templates, top-left (top-right for quotes) otherwise. */
-async function logoLayer(logo: Buffer, template: TemplateName, size: Size, data: TemplateData): Promise<OverlayOptions> {
-  if (PHOTO_TEMPLATES.has(template)) {
-    const m = photoMeta(size, data.look ?? DEFAULT_LOOK).logo;
-    const img = await sharp(logo).resize({ height: m.h, width: 420, fit: "inside" }).png().toBuffer();
-    const w = (await sharp(img).metadata()).width!;
-    const left = m.align === "left" ? m.x : m.align === "right" ? m.x - w : m.x - w / 2;
-    return { input: img, top: Math.round(m.y), left: Math.round(left) };
-  }
-  const logoH = size.height >= 1900 ? 130 : 110;
-  const img = await sharp(logo).resize({ height: logoH, width: 420, fit: "inside" }).png().toBuffer();
-  const top = size.height >= 1900 ? 210 : 60;
-  return { input: img, top, left: template === "quote" ? size.width - 72 - (await sharp(img).metadata()).width! : 60 };
+/** Logo layer, placed by the same lockup geometry the SVG uses for the school name. */
+async function logoLayer(logo: Buffer, template: TemplateName, size: Size, data: TemplateData, brand: BrandContext): Promise<OverlayOptions> {
+  const slot = PHOTO_TEMPLATES.has(template) ? photoMeta(size, data.look ?? DEFAULT_LOOK).logo : cardLogoSlot(template, size);
+  const g = lockupGeometry(brand, slot, size);
+  const img = await sharp(logo).resize({ width: g.logoW, height: g.logoH, fit: "inside" }).png().toBuffer();
+  const meta = await sharp(img).metadata();
+  return { input: img, top: Math.round(g.logoY + (g.logoH - meta.height!) / 2), left: Math.round(g.logoX + (g.logoW - meta.width!) / 2) };
 }
 
-function noteCorner(template: TemplateName, size: Size, data: TemplateData) {
-  return PHOTO_TEMPLATES.has(template) ? photoMeta(size, data.look ?? DEFAULT_LOOK).note : "tr";
+function noteSvg(template: TemplateName, size: Size, data: TemplateData, brand: BrandContext): string {
+  if (!PHOTO_TEMPLATES.has(template)) return imageNoteSvg(data.imageNote!, size, brand, "tr");
+  const meta = photoMeta(size, data.look ?? DEFAULT_LOOK);
+  return imageNoteSvg(data.imageNote!, size, brand, meta.note, meta.logo.y + meta.logo.h + 12);
 }
 
 export async function loadBrandContext(): Promise<BrandContext & { logo?: Buffer }> {
@@ -35,6 +32,11 @@ export async function loadBrandContext(): Promise<BrandContext & { logo?: Buffer
   if (brand?.logoAssetId) {
     const asset = await prisma.mediaAsset.findUnique({ where: { id: brand.logoAssetId } });
     if (asset) logo = await readMedia(asset).catch(() => undefined);
+  }
+  let logoAspect: number | undefined;
+  if (logo) {
+    const cleaned = await cleanLogo(logo).catch(() => undefined);
+    if (cleaned) { logo = cleaned.data; logoAspect = cleaned.aspect; }
   }
   return {
     primary: brand?.primaryColor ?? "#0B3D91",
@@ -48,6 +50,9 @@ export async function loadBrandContext(): Promise<BrandContext & { logo?: Buffer
     website: school?.website,
     footerText: brand?.footerText,
     hasLogo: !!logo,
+    logoAspect,
+    address: school?.address,
+    whatsapp: school?.whatsapp,
     latinFont: brand?.bodyFont ?? "Noto Sans",
     hindiFont: brand?.hindiFont ?? "Noto Sans Devanagari",
     logo,
@@ -81,10 +86,10 @@ export async function renderCreative(input: RenderInput): Promise<Buffer> {
   }
   let svg = renderTemplateSvg(input.template, input.size, input.data, brand);
   if (info.usesBackground && input.background && input.data.imageNote) {
-    svg = svg.replace(/<\/svg>\s*$/, `${imageNoteSvg(input.data.imageNote, input.size, brand, noteCorner(input.template, input.size, input.data))}</svg>`);
+    svg = svg.replace(/<\/svg>\s*$/, `${noteSvg(input.template, input.size, input.data, brand)}</svg>`);
   }
   const layers: OverlayOptions[] = [{ input: Buffer.from(svg), top: 0, left: 0 }];
-  if (brand.logo) layers.push(await logoLayer(brand.logo, input.template, input.size, input.data));
+  if (brand.logo) layers.push(await logoLayer(brand.logo, input.template, input.size, input.data, brand));
   return base.composite(layers).flatten({ background: "#ffffff" }).jpeg({ quality: 90, chromaSubsampling: "4:4:4", mozjpeg: true }).toBuffer();
 }
 
@@ -93,8 +98,8 @@ export async function renderOverlayPng(input: Omit<RenderInput, "background">): 
   const brand = input.brand ?? (await loadBrandContext());
   const { width, height } = input.size;
   let svg = renderTemplateSvg(input.template, input.size, input.data, brand);
-  if (input.data.imageNote) svg = svg.replace(/<\/svg>\s*$/, `${imageNoteSvg(input.data.imageNote, input.size, brand, noteCorner(input.template, input.size, input.data))}</svg>`);
+  if (input.data.imageNote) svg = svg.replace(/<\/svg>\s*$/, `${noteSvg(input.template, input.size, input.data, brand)}</svg>`);
   const layers: OverlayOptions[] = [{ input: Buffer.from(svg), top: 0, left: 0 }];
-  if (brand.logo) layers.push(await logoLayer(brand.logo, input.template, input.size, input.data));
+  if (brand.logo) layers.push(await logoLayer(brand.logo, input.template, input.size, input.data, brand));
   return sharp({ create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite(layers).png().toBuffer();
 }

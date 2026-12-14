@@ -93,6 +93,22 @@ function hashNum(s: string): number {
   return h;
 }
 
+/**
+ * The Reel brief sent to the text model. A Reel is a tiny story, not a title card: it must
+ * stop the scroll, set up why it matters, explain or show something, land a takeaway and end
+ * with one clear action. Each scene becomes one shot (footage or photo) with its own on-screen text,
+ * and the voiceover is read over the whole thing.
+ */
+export const REEL_BRIEF = `This is a REEL (vertical video, 25–35 seconds). Write it as a short story with this exact scene order (6–7 scenes):
+1. HOOK (2–3 s): a scroll-stopping line a Gaya parent instantly relates to: a surprising fact, a sharp question, or a common worry. Never start with the school's name or "Welcome".
+2. CONTEXT (3–4 s): why this matters for their child, in one plain sentence.
+3–5. EXPLANATION / SHOW (3–5 s each, 2 or 3 scenes): the concrete steps, moments or reasons, one idea per scene, each building on the previous (e.g. "First…", "Then…", "Finally…"). Use specific, visible actions, not slogans.
+6. TAKEAWAY (3–4 s): the payoff: what the child gains, or the one thing to remember.
+7. CTA (3–4 s): one clear action (visit, call, WhatsApp, comment, save or share), naming the school.
+For every scene give: headline = the on-screen text (≤ 8 words, readable in 2 seconds), subtext (≤ 12 words, may be empty), durationSec, and visualPrompt = a concrete filmable shot for stock-footage search, e.g. "Indian school children in uniform lining up for morning assembly, wide shot". Each scene needs a DIFFERENT shot that matches its line; no scene shows text, logos or posters.
+voiceoverScript: 65–85 words in the post language, written to be spoken naturally over the scenes in the same order (hook first, CTA last), short sentences, warm and conversational; it may say more than the on-screen text but must not contradict it or add unapproved facts.
+captionFacebook/captionInstagram repeat the hook as the first line. slides = [].`;
+
 export async function generateCopy(input: CopyInput): Promise<Copy & { provider: string; model: string; costUsd: number }> {
   const ctx = await contextBlocks(input);
   const topic = await pickTopic(input.category, input.seed, toIst(input.scheduledAt ?? new Date()).month);
@@ -117,7 +133,7 @@ export async function generateCopy(input: CopyInput): Promise<Copy & { provider:
     : "";
   const formatNeeds =
     input.format === "CAROUSEL" ? "This is a CAROUSEL: give 4–6 slides (headline ≤ 7 words, body ≤ 25 words each). scenes = []." :
-    input.format === "REEL" ? "This is a REEL (15–25 s): give 4–5 scenes (headline ≤ 7 words, subtext ≤ 12 words, visualPrompt, durationSec 3–5) and a voiceoverScript (≤ 55 words) in the post language. slides = []." :
+    input.format === "REEL" ? REEL_BRIEF :
     input.format === "STORY" ? "This is a STORY (9:16): short overlay text, a single CTA. slides = [], scenes = []." :
     "This is a single IMAGE post. slides = [], scenes = [].";
   const prompt = `Create one ${input.format} post.
@@ -181,20 +197,58 @@ export function templateCopy(input: CopyInput, topic: Topic, school: SchoolProfi
   const slides = input.format === "CAROUSEL"
     ? [{ headline, body: topic.subtext }, ...(topic.bullets ?? ["Start small", "Stay consistent", "Celebrate progress"]).map((b) => ({ headline: b, body: topic.body.split(". ")[0] + "." })), { headline: "Want to know more?", body: `${cta}. ${name}, ${city}.` }]
     : [];
-  const scenes = input.format === "REEL"
-    ? [
-        { headline: hook.split(/[?.!]/)[0].slice(0, 60), subtext: "", visualPrompt: topic.visual, durationSec: 4 },
-        { headline, subtext: topic.subtext, visualPrompt: topic.visual, durationSec: 4 },
-        ...(topic.bullets ?? []).slice(0, 2).map((b) => ({ headline: b, subtext: "", visualPrompt: topic.visual, durationSec: 3.5 })),
-        { headline: cta, subtext: name, visualPrompt: topic.visual, durationSec: 4 },
-      ]
-    : [];
+  const scenes = input.format === "REEL" ? reelStory(input, topic, { hook, headline, body, cta, name }) : [];
+  const voiceoverScript = input.format === "REEL" ? reelVoiceover(scenes, body, cta, name, input.language) : "";
   return {
     title: input.occasionName ? `${input.occasionName} greeting` : topic.title,
     hook, captionFacebook: fb, captionInstagram: ig,
     overlayHeadline: headline, overlaySubtext, cta, bullets: topic.bullets ?? [],
     visualPrompt: topic.visual || "Bright modern Indian school classroom with students in uniform",
     template, attribution: topic.attribution ?? "", hashtagIdeas: [],
-    slides, scenes, voiceoverScript: "", topicKey: topic.key,
+    slides, scenes, voiceoverScript, topicKey: topic.key,
   };
+}
+
+type Scene = Copy["scenes"][number];
+
+/**
+ * Template Reel (no AI text available): still follows hook → context → steps → takeaway → CTA,
+ * built from the topic's hook, body sentences and bullets, with a different shot per scene.
+ */
+export function reelStory(input: CopyInput, topic: Topic, t: { hook: string; headline: string; body: string; cta: string; name: string }): Scene[] {
+  const sentences = t.body.split(/(?<=[.!?।])\s+/).map((x) => x.trim()).filter(Boolean);
+  const short = (x: string, n = 8) => { const w = x.replace(/[.!?।]+$/, "").split(/\s+/); return w.length > n ? w.slice(0, n).join(" ") + "…" : w.join(" "); };
+  const shots = reelShots(topic.visual);
+  const steps = (topic.bullets?.length ? topic.bullets : sentences.slice(1, 4)).slice(0, 3);
+  const ord = input.language === "hi" ? ["पहला", "दूसरा", "तीसरा"] : ["First", "Then", "And"];
+  const out: Scene[] = [
+    { headline: short(t.hook, 9), subtext: "", visualPrompt: shots[0], durationSec: 3 },
+    { headline: short(t.headline), subtext: short(sentences[0] ?? topic.subtext ?? "", 12), visualPrompt: shots[1], durationSec: 4 },
+    ...steps.map((b, i) => ({ headline: short(b), subtext: steps.length > 1 ? ord[i] ?? "" : "", visualPrompt: shots[2 + i] ?? shots[1], durationSec: 3.5 })),
+    { headline: short(topic.subtext || t.headline), subtext: input.language === "hi" ? "छोटी आदतें, बड़ा फ़र्क" : "Small habits, big difference", visualPrompt: shots[5], durationSec: 3.5 },
+    { headline: short(t.cta), subtext: t.name, visualPrompt: shots[6], durationSec: 4 },
+  ];
+  return out;
+}
+
+/** Different filmable shots around one topic visual so consecutive scenes don't repeat the same clip. */
+function reelShots(visual: string): string[] {
+  const v = visual || "Indian school students in uniform on a bright campus";
+  return [
+    `${v}, close-up`,
+    `${v}, wide shot`,
+    `Indian students in school uniform working together in a classroom`,
+    `Indian teacher helping a student at a desk`,
+    `Indian children smiling while learning, medium shot`,
+    `Indian parent and child talking happily at home`,
+    `Indian school campus entrance with students arriving in the morning`,
+  ];
+}
+
+/** Voiceover for the template Reel: the hook, the topic's explanation and the CTA, in scene order. */
+export function reelVoiceover(scenes: Scene[], body: string, cta: string, name: string, language = "en"): string {
+  const hook = scenes[0]?.headline.replace(/…$/, "") ?? "";
+  const end = /[.!?।]$/.test(hook) ? "" : hook.includes("?") ? "" : "?";
+  const close = language === "hi" ? `${name} — ${cta.replace(/[.!]*$/, "")}।` : `${cta.replace(/[.!]*$/, "")} at ${name}.`;
+  return `${hook}${end} ${body} ${close}`.replace(/\s+/g, " ").trim();
 }

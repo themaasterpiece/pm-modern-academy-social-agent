@@ -145,3 +145,32 @@ describe("stock relevance", async () => {
     expect(looksIndian("india, kids, playing, cricket, street", "indian children playing")).toBe(true);
   });
 });
+
+describe("WhatsApp click-to-chat and Reel story", () => {
+  it("builds wa.me links that open a chat with Hi", async () => {
+    const { whatsappUrl } = await import("../src/analytics/links.js");
+    expect(whatsappUrl("98765 43210")).toBe("https://wa.me/919876543210?text=Hi");
+    expect(whatsappUrl("+91-98765-43210")).toBe("https://wa.me/919876543210?text=Hi");
+    expect(whatsappUrl("098765 43210")).toBe("https://wa.me/919876543210?text=Hi");
+    expect(whatsappUrl("12345")).toBeNull();
+    expect(whatsappUrl(null)).toBeNull();
+  });
+
+  it("template Reels follow hook, context, steps, takeaway and CTA with different shots", async () => {
+    const { templateCopy } = await import("../src/content/captions.js");
+    const { TOPICS } = await import("../src/content/topics.js");
+    const topic = Object.values(TOPICS).flat().find((t) => t.bullets?.length === 3)!;
+    const copy = templateCopy({ category: "PARENTING_TIPS", format: "REEL", language: "en", seed: "x" } as never, topic, null);
+    expect(copy.scenes.length).toBeGreaterThanOrEqual(6);
+    expect(copy.scenes.at(-1)!.headline.length).toBeGreaterThan(0);
+    expect(copy.scenes.at(-1)!.subtext).toBe("PM Modern Academy");
+    expect(new Set(copy.scenes.map((s) => s.visualPrompt)).size).toBe(copy.scenes.length);
+    expect(copy.voiceoverScript.split(/\s+/).length).toBeGreaterThan(25);
+    expect(copy.voiceoverScript).toContain("PM Modern Academy");
+  });
+
+  it("sends the AI a story-arc brief for Reels", async () => {
+    const { REEL_BRIEF } = await import("../src/content/captions.js");
+    for (const beat of ["HOOK", "CONTEXT", "EXPLANATION", "TAKEAWAY", "CTA", "voiceoverScript"]) expect(REEL_BRIEF).toContain(beat);
+  });
+});

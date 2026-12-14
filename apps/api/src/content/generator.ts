@@ -281,7 +281,7 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
       finals.push(final);
     }
   } else if (post.format === "REEL") {
-    const scenes = copy.scenes.length ? copy.scenes.slice(0, 6) : [{ headline: copy.overlayHeadline, subtext: copy.overlaySubtext, visualPrompt: copy.visualPrompt, durationSec: 4 }, { headline: copy.cta, subtext: brand.schoolName, visualPrompt: copy.visualPrompt, durationSec: 4 }];
+    const scenes = copy.scenes.length ? copy.scenes.slice(0, 8) : [{ headline: copy.overlayHeadline, subtext: copy.overlaySubtext, visualPrompt: copy.visualPrompt, durationSec: 4 }, { headline: copy.cta, subtext: brand.schoolName, visualPrompt: copy.visualPrompt, durationSec: 4 }];
 
     // Voiceover first, so scene lengths can follow the narration.
     const script = copy.voiceoverScript || scenes.map((s) => s.headline.replace(/[.!?]*$/, ".")).join(" ");

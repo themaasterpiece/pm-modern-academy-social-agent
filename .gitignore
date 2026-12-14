@@ -12,3 +12,7 @@ apps/api/src/generated/
 backups/
 .dtest-ca.crt
 **/Dockerfile.dtest
+
+# Licensed fonts dropped in on the NAS are not part of the repo
+fonts/*
+!fonts/README.md

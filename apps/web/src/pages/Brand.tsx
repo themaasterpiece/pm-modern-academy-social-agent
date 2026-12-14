@@ -13,6 +13,13 @@ export function Brand() {
     <div>
       <PageHeader title="Brand Kit" subtitle="Colours, fonts, logo, voice, the school profile, and the approved facts the AI is allowed to use." />
       <Tabs value={tab} onChange={setTab} tabs={[{ key: "brand", label: "Visual identity & voice" }, { key: "school", label: "School profile" }, { key: "facts", label: "Approved facts" }]} />
+      {tab === "brand" && (
+        <div className="mb-4 rounded-lg border border-navy-100 bg-navy-50 px-4 py-3 text-sm text-navy-800" data-testid="contact-hint">
+          The phone, WhatsApp, website and address printed on every post come from the{" "}
+          <button type="button" className="font-semibold underline" onClick={() => setTab("school")}>School profile</button> tab.
+          The WhatsApp number also becomes a tap-to-chat link (opens WhatsApp with "Hi") in Facebook captions.
+        </div>
+      )}
       {tab === "brand" && <BrandForm />}
       {tab === "school" && <SchoolForm />}
       {tab === "facts" && <Facts />}
@@ -90,7 +97,7 @@ function SchoolForm() {
       <fieldset disabled={!can("settings:edit")} className="space-y-4">
         <div className="grid gap-3 md:grid-cols-3">{text("name", "School name")}{text("shortName", "Short name")}{text("board", "Board")}{text("affiliationNo", "CBSE affiliation no.", "Only if verified")}{text("schoolType", "School type")}{text("classesOffered", "Classes offered")}</div>
         <div className="grid gap-3 md:grid-cols-3">{text("address", "Address")}{text("locality", "Locality")}{text("city", "City")}{text("state", "State")}{text("pinCode", "PIN code")}{text("fbLocationId", "Facebook location (Page) ID", "Used to tag the location on posts")}</div>
-        <div className="grid gap-3 md:grid-cols-4">{text("phone", "Office phone", "The only number the AI may publish")}{text("whatsapp", "WhatsApp")}{text("email", "Email")}{text("website", "Website")}</div>
+        <div className="grid gap-3 md:grid-cols-4">{text("phone", "Office phone", "The only number the AI may publish")}{text("whatsapp", "WhatsApp", "Shown on posts; Facebook captions get a tap-to-chat link that opens WhatsApp with \"Hi\"")}{text("email", "Email")}{text("website", "Website")}</div>
         <div className="grid gap-3 md:grid-cols-2">{area("facilities", "Facilities (one per line)", "Only real facilities: the AI mentions these")}{area("usps", "What makes the school different (one per line)")}</div>
         <div className="grid gap-3 md:grid-cols-2">{area("vision", "Vision")}{area("mission", "Mission")}{text("principalName", "Principal's name")}{area("principalMessage", "Principal's message")}</div>
         {area("audienceNotes", "Notes about parents and the community")}
