@@ -191,6 +191,15 @@ describe("content generation pipeline (offline providers)", () => {
     expect(rj.json().status).toBe("REJECTED");
   });
 
+  it("regenerate returns the full post so the drawer can keep showing it", async () => {
+    const p = await generatePost((await draft("PARENT_EDUCATION")).id);
+    const r = await api(owner).post(`/api/posts/${p.id}/regenerate`, {});
+    expect(r.statusCode).toBe(200);
+    expect(r.json().id).toBe(p.id);
+    expect(r.json().status).toBe("GENERATING");
+    expect(Array.isArray(r.json().platforms)).toBe(true);
+  });
+
   it("editing creates a version and can be restored", async () => {
     const p = await generatePost((await draft("PARENT_EDUCATION")).id);
     const before = p.captionFacebook;

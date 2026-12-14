@@ -141,7 +141,7 @@ export async function postRoutes(app: FastifyInstance) {
     await prisma.contentPost.update({ where: { id }, data: { status: "GENERATING", ...(b.brief ? { brief: b.brief } : {}) } });
     await enqueueGenerate(id, { userId: req.user!.id, regenerate: true });
     await audit({ userId: req.user!.id, action: "post.regenerate", entityType: "post", entityId: id });
-    return { ok: true };
+    return loadPost(id);
   });
 
   app.post("/:id/approve", { preHandler: requireAuth("content:approve") }, async (req) => {

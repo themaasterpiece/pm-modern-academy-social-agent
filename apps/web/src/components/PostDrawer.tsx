@@ -33,7 +33,7 @@ export function PostDrawer({ id, onClose, onChanged }: { id: string | null; onCl
     return () => clearInterval(t);
   }, [post?.status]);
 
-  const done = (p: any, msg?: string) => { if (p) setData(p); onChanged?.(); return msg; };
+  const done = (p: any, msg?: string) => { if (p?.id && Array.isArray(p.platforms)) setData(p); onChanged?.(); return msg; };
   const act = (fn: () => Promise<any>, msg: string) => run(async () => done(await fn()), msg);
   const safety = post?.safetyNotes as { status: string; issues: { rule: string; severity: string; message: string; excerpt?: string }[] } | null;
   const editable = post && EDITABLE.includes(post.status) && can("content:edit");
