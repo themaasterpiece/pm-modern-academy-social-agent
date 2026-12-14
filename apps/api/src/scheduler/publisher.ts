@@ -163,5 +163,10 @@ export async function processJob(jobId: string): Promise<ProcessOutcome> {
 }
 
 export async function retryJob(jobId: string): Promise<PublishingJob> {
-  return prisma.publishingJob.update({ where: { id: jobId }, data: { status: "RETRY_WAIT", runAt: new Date(), leaseUntil: null, maxAttempts: { increment: 3 } } });
+  await prisma.publishingJob.updateMany({ where: { id: jobId, platform: "FACEBOOK", status: "FAILED", externalId: null }, data: { containerId: null } });
+  const now = new Date();
+  // scheduledAt moves too, so the late-post and stale-retry checks count from the retry, not the original slot.
+  const job = await prisma.publishingJob.update({ where: { id: jobId }, data: { status: "RETRY_WAIT", runAt: now, scheduledAt: now, leaseUntil: null, lastError: null, maxAttempts: { increment: 3 } } });
+  await prisma.contentPost.updateMany({ where: { id: job.postId, status: { in: ["FAILED", "CANCELLED"] } }, data: { status: "SCHEDULED" } });
+  return job;
 }

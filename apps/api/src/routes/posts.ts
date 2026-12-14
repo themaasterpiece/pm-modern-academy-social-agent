@@ -2,6 +2,8 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { badRequest } from "../lib/errors.js";
+import { getSettings } from "../lib/settings.js";
+import { formatIst, inPostingHours, nextPostingTime, postingHoursLabel } from "../lib/time.js";
 import { audit } from "../lib/audit.js";
 import { requireAuth } from "../auth/session.js";
 import { snapshotVersion } from "../content/versions.js";
@@ -153,6 +155,7 @@ export async function postRoutes(app: FastifyInstance) {
     if (b.scheduledAt) post = await prisma.contentPost.update({ where: { id }, data: { scheduledAt: new Date(b.scheduledAt) } });
     if (!post.scheduledAt) throw badRequest("Set a publishing time before approving");
     if (post.scheduledAt < new Date(Date.now() - 60_000)) throw badRequest("The scheduled time is in the past. Choose a new time.");
+    await assertPostingHours(post.scheduledAt);
     await prisma.contentPost.update({ where: { id }, data: { status: "APPROVED", rejectionReason: null } });
     await schedulePublishing(id);
     await snapshotVersion(id, "user", b.overrideFlags ? "approved (flags overridden)" : "approved", req.user!.id);
@@ -175,6 +178,7 @@ export async function postRoutes(app: FastifyInstance) {
     const b = parse(z.object({ scheduledAt: z.string().datetime() }), req.body);
     const at = new Date(b.scheduledAt);
     if (at < new Date(Date.now() - 60_000)) throw badRequest("Choose a time in the future");
+    await assertPostingHours(at);
     const post = await prisma.contentPost.findUniqueOrThrow({ where: { id }, include: { slot: { select: { id: true } } } });
     if (["PUBLISHED", "PUBLISHING"].includes(post.status)) throw badRequest("Published posts cannot be rescheduled");
     await reschedule(id, at);
@@ -190,11 +194,15 @@ export async function postRoutes(app: FastifyInstance) {
     const post = await resafety(id);
     if (post.safetyStatus === "blocked") throw badRequest("Blocked by the safety policy");
     if (!["APPROVED", "SCHEDULED", "PENDING_APPROVAL", "FAILED", "PARTIALLY_PUBLISHED"].includes(post.status)) throw badRequest(`Cannot publish a ${post.status.toLowerCase()} post`);
-    await prisma.contentPost.update({ where: { id }, data: { scheduledAt: new Date(), status: "APPROVED" } });
-    await reschedule(id, new Date());
+    // Outside posting hours "Publish now" means "at the next opening" (e.g. 7 AM), never at an odd hour.
+    const hours = (await getSettings()).postingHours;
+    const at = nextPostingTime(new Date(), hours);
+    await prisma.contentPost.update({ where: { id }, data: { scheduledAt: at, status: "APPROVED" } });
+    await reschedule(id, at);
     await schedulePublishing(id);
-    await audit({ userId: req.user!.id, action: "post.publish_now", entityType: "post", entityId: id });
-    return loadPost(id);
+    await audit({ userId: req.user!.id, action: "post.publish_now", entityType: "post", entityId: id, details: { at: at.toISOString() } });
+    const out = await loadPost(id);
+    return at.getTime() > Date.now() + 60_000 ? { ...out, notice: `Posting hours are ${postingHoursLabel(hours)}. This will go out at ${formatIst(at, "hh:mm a, dd LLL")}.` } : out;
   });
 
   app.post("/:id/cancel", { preHandler: requireAuth("content:edit") }, async (req) => {
@@ -219,4 +227,9 @@ export async function postRoutes(app: FastifyInstance) {
     await snapshotVersion(p.id, "user", `restored v${p.version}`, req.user!.id);
     return loadPost(p.id);
   });
+}
+
+async function assertPostingHours(at: Date) {
+  const hours = (await getSettings()).postingHours;
+  if (!inPostingHours(at, hours)) throw badRequest(`Posts go out only from ${postingHoursLabel(hours)} IST. Choose a time in that window.`);
 }

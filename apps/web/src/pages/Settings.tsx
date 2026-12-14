@@ -34,7 +34,7 @@ function General() {
   const mixTotal = Object.values(s.categoryMix as Record<string, number>).reduce((a, b) => a + b, 0);
   const langTotal = s.defaultLanguageMix.en + s.defaultLanguageMix.hi + s.defaultLanguageMix.hinglish;
   const save = (patch?: any) => run(async () => {
-    const body = patch ?? { categoryMix: s.categoryMix, admissionSeasonBoost: s.admissionSeasonBoost, admissionSeasonMonths: s.admissionSeasonMonths, autoAdjustMix: s.autoAdjustMix, generateAheadHours: s.generateAheadHours, planAheadDays: s.planAheadDays, missedGraceMinutes: s.missedGraceMinutes, maxPublishAttempts: s.maxPublishAttempts, defaultLanguageMix: s.defaultLanguageMix, maxHashtags: s.maxHashtags, requireApprovalForAdmissions: s.requireApprovalForAdmissions, visualSource: s.visualSource ?? "stock_first", fbWhatsappButton: s.fbWhatsappButton ?? true, defaultLinkUrl: s.defaultLinkUrl || null };
+    const body = patch ?? { categoryMix: s.categoryMix, admissionSeasonBoost: s.admissionSeasonBoost, admissionSeasonMonths: s.admissionSeasonMonths, autoAdjustMix: s.autoAdjustMix, generateAheadHours: s.generateAheadHours, planAheadDays: s.planAheadDays, missedGraceMinutes: s.missedGraceMinutes, maxPublishAttempts: s.maxPublishAttempts, defaultLanguageMix: s.defaultLanguageMix, maxHashtags: s.maxHashtags, requireApprovalForAdmissions: s.requireApprovalForAdmissions, visualSource: s.visualSource ?? "stock_first", fbWhatsappButton: s.fbWhatsappButton ?? true, postingHours: s.postingHours ?? { start: 7, end: 21 }, defaultLinkUrl: s.defaultLinkUrl || null };
     setS(await api.put("/api/settings", body));
   }, "Settings saved");
   const num = (k: string, label: string, hint?: string, min = 0, max = 10000) => <Field label={label} hint={hint}><input type="number" min={min} max={max} className="input" value={s[k]} onChange={(e) => setS({ ...s, [k]: +e.target.value })} /></Field>;
@@ -81,6 +81,8 @@ function General() {
             {num("generateAheadHours", "Create content ahead (hours)", "Gives you time to review", 6, 336)}
             {num("missedGraceMinutes", "Late-post window (minutes)", "After this a post is marked missed instead of posting late", 15, 1440)}
             {num("maxPublishAttempts", "Max publishing attempts", "Retries use exponential backoff", 1, 12)}
+            <Field label="Posting hours start (IST, 0–23)" hint="Nothing is published before this hour"><input type="number" min={0} max={23} className="input" value={(s.postingHours ?? { start: 7 }).start} onChange={(e) => setS({ ...s, postingHours: { ...(s.postingHours ?? { start: 7, end: 21 }), start: +e.target.value } })} /></Field>
+            <Field label="Posting hours end (IST, 1–24)" hint="Nothing is published after this hour; earlier posts wait for the next morning"><input type="number" min={1} max={24} className="input" value={(s.postingHours ?? { end: 21 }).end} onChange={(e) => setS({ ...s, postingHours: { ...(s.postingHours ?? { start: 7, end: 21 }), end: +e.target.value } })} /></Field>
           </div>
           <div className="mt-3"><Field label="Default link for Facebook captions" hint="Website or admission form. Tracked with UTM tags."><input className="input" value={s.defaultLinkUrl ?? ""} onChange={(e) => setS({ ...s, defaultLinkUrl: e.target.value })} placeholder="https://" /></Field></div>
           <div className="mt-3"><Toggle checked={s.requireApprovalForAdmissions} onChange={(v) => setS({ ...s, requireApprovalForAdmissions: v })} label="Always ask approval for admissions posts, even in autonomous mode" /></div>

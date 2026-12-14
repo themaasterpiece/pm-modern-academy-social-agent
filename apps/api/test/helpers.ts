@@ -4,6 +4,7 @@ import { buildApp } from "../src/app.js";
 import { bootstrap } from "../src/bootstrap.js";
 import { resetSandbox } from "../src/meta/sandbox.js";
 import { hashPassword } from "../src/auth/password.js";
+import { updateSettings } from "../src/lib/settings.js";
 import type { Role } from "../src/generated/prisma/enums.js";
 
 let app: FastifyInstance | null = null;
@@ -12,6 +13,8 @@ let app: FastifyInstance | null = null;
 export async function resetDb() {
   const tables = await prisma.$queryRaw<{ tablename: string }[]>`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;
   await prisma.$executeRawUnsafe(`TRUNCATE ${tables.map((t) => `"${t.tablename}"`).join(", ")} RESTART IDENTITY CASCADE`);
+  // Tests run at any wall-clock time, so open the posting hours fully; the "posting hours" tests narrow them again.
+  await updateSettings({ postingHours: { start: 0, end: 24 } });
 }
 
 /** Starts the real HTTP server on :3999 (the sandbox Graph server and public media must be reachable over HTTP). */

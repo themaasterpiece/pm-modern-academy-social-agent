@@ -36,3 +36,23 @@ export function istWeekday(d: Date): number {
 export function startOfIstDay(d: Date = new Date()): Date {
   return toIst(d).startOf("day").toUTC().toJSDate();
 }
+
+/** True when `d` falls inside the posting hours (IST), start:00 to end:00 inclusive. */
+export function inPostingHours(d: Date, hours: { start: number; end: number }): boolean {
+  const t = toIst(d);
+  const mins = t.hour * 60 + t.minute;
+  return mins >= hours.start * 60 && mins <= hours.end * 60;
+}
+
+/** `d` itself when it is inside the posting hours, otherwise the next opening (start:00 IST, today or tomorrow). */
+export function nextPostingTime(d: Date, hours: { start: number; end: number }): Date {
+  if (inPostingHours(d, hours)) return d;
+  const t = toIst(d);
+  const day = t.hour < hours.start ? t : t.plus({ days: 1 });
+  return day.set({ hour: hours.start, minute: 0, second: 0, millisecond: 0 }).toUTC().toJSDate();
+}
+
+export function postingHoursLabel(hours: { start: number; end: number }): string {
+  const f = (h: number) => `${h % 12 === 0 ? 12 : h % 12} ${h < 12 || h === 24 ? "AM" : "PM"}`;
+  return `${f(hours.start)} to ${f(hours.end)}`;
+}

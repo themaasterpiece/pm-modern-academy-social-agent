@@ -3,7 +3,7 @@ import { DateTime } from "luxon";
 import { ai } from "../ai/router.js";
 import { prisma } from "../lib/db.js";
 import { getSettings, type CategoryMix } from "../lib/settings.js";
-import { IST, istMonthKey, istToUtc, toIst } from "../lib/time.js";
+import { IST, inPostingHours, istMonthKey, istToUtc, toIst } from "../lib/time.js";
 import { notify } from "../notify/index.js";
 import type { ContentCategory, Platform, PostFormat, PostingRule } from "../generated/prisma/client.js";
 
@@ -78,6 +78,7 @@ export async function planAhead(days?: number, from = new Date()): Promise<{ cre
     for (const rule of applicable) {
       const slotAt = istToUtc(dateIso, rule.timeOfDay);
       if (slotAt < new Date(Date.now() + 15 * 60_000)) continue; // too late to generate & publish
+      if (!inPostingHours(slotAt, settings.postingHours)) continue; // never plan a post at an odd hour
       const formatsToday = rule.formats.length ? rule.formats : (["IMAGE"] as PostFormat[]);
       // Rotate between the allowed formats by day so e.g. IMAGE/CAROUSEL alternate.
       const format = formatsToday[(day.ordinal + rule.timeOfDay.length) % formatsToday.length];

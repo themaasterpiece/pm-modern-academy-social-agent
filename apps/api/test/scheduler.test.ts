@@ -1,3 +1,4 @@
+import { DateTime } from "luxon";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "../src/lib/db.js";
 import { api, connectSandbox, login, startApp, stopApp, type Session } from "./helpers.js";
@@ -246,5 +247,44 @@ describe("STOP ALL PUBLISHING", () => {
     const p2Jobs = await prisma.publishingJob.findMany({ where: { postId: p2.id } });
     expect(p2Jobs.every((j) => j.status === "SCHEDULED")).toBe(true);
     expect(await prisma.auditLog.count({ where: { action: { in: ["publishing.stopped", "publishing.resumed"] } } })).toBe(2);
+  });
+});
+
+describe("posting hours (7 AM to 9 PM IST)", () => {
+  const ist = (daysAgo: number, h: number, m: number) => DateTime.now().setZone("Asia/Kolkata").minus({ days: daysAgo }).set({ hour: h, minute: m, second: 0, millisecond: 0 }).toJSDate();
+  beforeEach(() => updateSettings({ postingHours: { start: 7, end: 21 } }));
+  afterAll(() => updateSettings({ postingHours: { start: 0, end: 24 } }));
+
+  it("helpers find the next opening", async () => {
+    const { inPostingHours, nextPostingTime } = await import("../src/lib/time.js");
+    const h = { start: 7, end: 21 };
+    expect(inPostingHours(ist(1, 3, 45), h)).toBe(false);
+    expect(inPostingHours(ist(1, 7, 0), h)).toBe(true);
+    expect(inPostingHours(ist(1, 21, 0), h)).toBe(true);
+    expect(inPostingHours(ist(1, 21, 1), h)).toBe(false);
+    expect(nextPostingTime(ist(1, 3, 45), h).getTime()).toBe(ist(1, 7, 0).getTime());
+    expect(nextPostingTime(ist(2, 22, 30), h).getTime()).toBe(ist(1, 7, 0).getTime());
+    expect(nextPostingTime(ist(1, 13, 30), h).getTime()).toBe(ist(1, 13, 30).getTime());
+  });
+
+  it("a post due at 3:45 AM waits until 7 AM, then publishes", async () => {
+    const post = await readyPost({ at: ist(1, 3, 40) });
+    await schedulePublishing(post.id);
+    await run(ist(1, 3, 45));
+    expect(sandbox.posts).toHaveLength(0);
+    const jobs = await prisma.publishingJob.findMany({ where: { postId: post.id } });
+    expect(jobs.every((j) => j.status === "SCHEDULED" && j.runAt.getTime() === ist(1, 7, 0).getTime())).toBe(true);
+    expect((await prisma.contentPost.findUniqueOrThrow({ where: { id: post.id } })).scheduledAt!.getTime()).toBe(ist(1, 7, 0).getTime());
+    await run(ist(1, 7, 1));
+    expect(sandbox.posts).toHaveLength(2);
+  });
+
+  it("refuses approve/reschedule times outside the hours", async () => {
+    const post = await readyPost({ at: ist(-1, 12, 0) });
+    const r = await api(owner).post(`/api/posts/${post.id}/reschedule`, { scheduledAt: ist(-1, 23, 0).toISOString() });
+    expect(r.statusCode).toBe(400);
+    expect(r.body).toContain("from 7 AM to 9 PM");
+    const ok = await api(owner).post(`/api/posts/${post.id}/reschedule`, { scheduledAt: ist(-1, 20, 30).toISOString() });
+    expect(ok.statusCode).toBe(200);
   });
 });

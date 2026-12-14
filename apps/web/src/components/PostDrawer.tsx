@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, XCircle, RefreshCw, Send, Clock, Wand2, History, AlertTriangle, ShieldCheck, ExternalLink, Ban } from "lucide-react";
+import { CheckCircle2, XCircle, RefreshCw, Send, Clock, Wand2, History, AlertTriangle, ShieldCheck, ExternalLink, Ban, RotateCcw } from "lucide-react";
 import { api } from "../lib/api";
-import { useAction, useApi } from "../lib/hooks";
+import { toast, useAction, useApi } from "../lib/hooks";
 import { useAuth } from "../lib/auth";
 import { fmtIst, toIstInput, fromIstInput } from "../lib/format";
 import { CATEGORIES, CATEGORY_LABEL, FORMAT_LABEL, LANG_LABEL, PLATFORM_LABEL } from "../lib/labels";
@@ -116,6 +116,7 @@ export function PostDrawer({ id, onClose, onChanged }: { id: string | null; onCl
                     <div className="flex flex-wrap items-center gap-2"><strong>{PLATFORM_LABEL[j.platform]}</strong> <StatusBadge status={j.status} /> <span className="text-slate-500">attempts {j.attempts}/{j.maxAttempts}</span>
                       {j.permalink && <a className="ml-auto inline-flex items-center gap-1 text-navy-700 underline" href={j.permalink} target="_blank" rel="noreferrer">View post <ExternalLink className="size-3" /></a>}</div>
                     {j.lastError && <p className="mt-1 text-red-700">{j.lastError}</p>}
+                    {can("content:publish") && ["FAILED", "MISSED", "CANCELLED", "HELD"].includes(j.status) && !j.externalId && <button className="btn-secondary mt-2" data-testid={`retry-${j.platform}`} disabled={busy} onClick={() => run(async () => { await api.post(`/api/publishing/jobs/${j.id}/retry`); done(await api.get(`/api/posts/${post.id}`)); }, `Retrying on ${PLATFORM_LABEL[j.platform]}`)}><RotateCcw className="size-4" /> Retry on {PLATFORM_LABEL[j.platform]}</button>}
                     {j.attemptsLog.length > 0 && <ul className="mt-2 space-y-0.5 text-xs text-slate-600">{j.attemptsLog.map((a: any) => <li key={a.id}>#{a.attemptNo} · {fmtIst(a.startedAt)} · {a.outcome}{a.message ? ` · ${a.message}` : ""}</li>)}</ul>}
                   </div>
                 ))}
@@ -141,7 +142,7 @@ export function PostDrawer({ id, onClose, onChanged }: { id: string | null; onCl
                 <div className="label">Schedule</div>
                 <input type="datetime-local" className="input" value={when} onChange={(e) => setWhen(e.target.value)} />
                 <button className="btn-secondary w-full" disabled={busy || !when} onClick={() => act(() => api.post(`/api/posts/${post.id}/reschedule`, { scheduledAt: fromIstInput(when) }), "Rescheduled")}><Clock className="size-4" /> Reschedule</button>
-                {can("content:publish") && post.safetyStatus !== "blocked" && <button className="btn-secondary w-full" disabled={busy} onClick={() => act(() => api.post(`/api/posts/${post.id}/publish-now`), "Publishing now")}><Send className="size-4" /> Publish now</button>}
+                {can("content:publish") && post.safetyStatus !== "blocked" && <button className="btn-secondary w-full" disabled={busy} onClick={() => run(async () => { const r: any = await api.post(`/api/posts/${post.id}/publish-now`); done(r); toast(r?.notice ?? "Publishing now", r?.notice ? "info" : "success"); })}><Send className="size-4" /> Publish now</button>}
               </div>
             )}
             {can("content:edit") && EDITABLE.includes(post.status) && (

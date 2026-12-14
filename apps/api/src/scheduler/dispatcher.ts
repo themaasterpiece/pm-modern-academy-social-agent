@@ -2,7 +2,7 @@ import { prisma } from "../lib/db.js";
 import { logger } from "../lib/logger.js";
 import { getSettings } from "../lib/settings.js";
 import { notify } from "../notify/index.js";
-import { formatIst } from "../lib/time.js";
+import { formatIst, inPostingHours, nextPostingTime, postingHoursLabel } from "../lib/time.js";
 
 export type Enqueue = (jobId: string, attempt: number) => Promise<void>;
 
@@ -26,6 +26,17 @@ export async function dispatchTick(enqueue: Enqueue, now = new Date()): Promise<
     where: { status: "QUEUED", updatedAt: { lt: new Date(now.getTime() - 10 * 60_000) } },
     data: { status: "RETRY_WAIT", runAt: now },
   });
+
+  // Posting hours: anything due outside them (publish-now, retries, old schedules) waits for the next opening.
+  if (!inPostingHours(now, settings.postingHours)) {
+    const next = nextPostingTime(now, settings.postingHours);
+    const early = await prisma.publishingJob.findMany({ where: { status: { in: ["SCHEDULED", "RETRY_WAIT", "HELD"] }, runAt: { lte: next } } });
+    for (const j of early) {
+      if (j.runAt.getTime() === next.getTime() && j.scheduledAt.getTime() === next.getTime()) continue;
+      await prisma.publishingJob.update({ where: { id: j.id }, data: { runAt: next, scheduledAt: next, lastError: `Waiting for posting hours (${postingHoursLabel(settings.postingHours)} IST)` } });
+      await prisma.contentPost.updateMany({ where: { id: j.postId, status: { in: ["APPROVED", "SCHEDULED", "FAILED", "PARTIALLY_PUBLISHED", "PUBLISHING"] } }, data: { scheduledAt: next } });
+    }
+  }
 
   const missedJobs = await prisma.publishingJob.findMany({
     where: { status: { in: ["SCHEDULED", "HELD"] }, attempts: 0, scheduledAt: { lt: new Date(now.getTime() - graceMs) } },

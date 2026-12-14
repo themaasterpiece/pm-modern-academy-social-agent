@@ -49,6 +49,8 @@ export async function cancelPublishing(postId: string) {
 
 export async function reschedule(postId: string, at: Date) {
   await prisma.contentPost.update({ where: { id: postId }, data: { scheduledAt: at } });
+  // A failed Facebook Reel may hold a video id whose upload never finished: start a fresh upload instead.
+  await prisma.publishingJob.updateMany({ where: { postId, platform: "FACEBOOK", externalId: null, status: { in: ["FAILED", "MISSED", "CANCELLED"] } }, data: { containerId: null } });
   await prisma.publishingJob.updateMany({
     where: { postId, status: { in: ["SCHEDULED", "RETRY_WAIT", "HELD", "MISSED", "FAILED", "CANCELLED"] } },
     data: { scheduledAt: at, runAt: at, status: "SCHEDULED", attempts: 0, lastError: null },

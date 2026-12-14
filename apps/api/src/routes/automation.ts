@@ -8,6 +8,7 @@ import { randomToken, mask } from "../lib/crypto.js";
 import { enqueueSystem } from "../jobs/queues.js";
 import { TASKS } from "../jobs/automation.js";
 import { badRequest } from "../lib/errors.js";
+import { postingHoursLabel } from "../lib/time.js";
 import { idParam, parse } from "./_util.js";
 
 const FORMATS = ["IMAGE", "CAROUSEL", "REEL", "STORY"] as const;
@@ -51,6 +52,7 @@ const settingsPatch = z.object({
   reelsPerWeek: z.number().int().min(0).max(14),
   visualSource: z.enum(["stock_first", "ai_first"]),
   fbWhatsappButton: z.boolean(),
+  postingHours: z.object({ start: z.number().int().min(0).max(23), end: z.number().int().min(1).max(24) }).refine((h) => h.end > h.start, "End must be after start"),
   defaultLinkUrl: z.string().url().nullable(),
 }).partial().strict();
 
@@ -122,6 +124,7 @@ export async function automationRoutes(app: FastifyInstance) {
 
   app.post("/posting-rules", { preHandler: requireAuth("settings:edit") }, async (req) => {
     const b = parse(postingRule, req.body);
+    await assertRuleHours(b.timeOfDay);
     const r = await prisma.postingRule.create({ data: { ...b, validFrom: b.validFrom ? new Date(b.validFrom) : null, validUntil: b.validUntil ? new Date(b.validUntil) : null } });
     await audit({ userId: req.user!.id, action: "posting_rule.created", entityType: "posting_rule", entityId: r.id });
     return r;
@@ -130,6 +133,7 @@ export async function automationRoutes(app: FastifyInstance) {
   app.patch("/posting-rules/:id", { preHandler: requireAuth("settings:edit") }, async (req) => {
     const { id } = parse(idParam, req.params);
     const b = parse(postingRule.partial(), req.body);
+    if (b.timeOfDay) await assertRuleHours(b.timeOfDay);
     const r = await prisma.postingRule.update({
       where: { id },
       data: {
@@ -148,4 +152,11 @@ export async function automationRoutes(app: FastifyInstance) {
     await audit({ userId: req.user!.id, action: "posting_rule.deleted", entityType: "posting_rule", entityId: id });
     return { ok: true };
   });
+}
+
+async function assertRuleHours(hhmm: string) {
+  const { start, end } = (await getSettings()).postingHours;
+  const [h, m] = hhmm.split(":").map(Number);
+  const mins = h * 60 + m;
+  if (mins < start * 60 || mins > end * 60) throw badRequest(`Posting times must be from ${postingHoursLabel({ start, end })} IST`);
 }

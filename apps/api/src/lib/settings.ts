@@ -48,10 +48,13 @@ export interface Settings {
    * Needs WhatsApp linked to the Facebook Page. Reels and Stories can't carry the button.
    */
   fbWhatsappButton: boolean;
+  /** Posting hours (IST, 24 h clock). Nothing is published outside start:00–end:00; a post due earlier waits for the next opening. */
+  postingHours: { start: number; end: number };
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   fbWhatsappButton: true,
+  postingHours: { start: 7, end: 21 },
   publishingStopped: false,
   publishingStoppedReason: null,
   operatingMode: "approval",
