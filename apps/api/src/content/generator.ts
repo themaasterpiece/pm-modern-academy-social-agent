@@ -108,8 +108,11 @@ const CATEGORY_AFFINITY: Record<string, string[]> = {
   BRAND: ["building", "campus", "gate", "play", "classroom", "ground"],
 };
 
+/** Words too common in scene descriptions and photo titles to say anything about a match. */
+const GENERIC = new Set(["school", "schools", "academy", "modern", "student", "students", "child", "children", "kids", "india", "indian", "gaya", "bihar", "the", "and", "with", "photo", "image", "picture", "area"]);
+
 function words(text: string): string[] {
-  return text.toLowerCase().split(/[^a-z\u0900-\u097f]+/).filter((w) => w.length > 2);
+  return text.toLowerCase().split(/[^a-z\u0900-\u097f]+/).filter((w) => w.length > 2 && !GENERIC.has(w));
 }
 
 /**
