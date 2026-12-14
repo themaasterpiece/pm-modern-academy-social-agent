@@ -5,6 +5,7 @@ import { prisma } from "../src/lib/db.js";
 import { connectSandbox, login, startApp, stopApp } from "./helpers.js";
 import { readyPost } from "./fixtures.js";
 import { applyAdmissionCampaign, planAhead } from "../src/content/planner.js";
+import { topicKeys } from "../src/content/generator.js";
 import { schedulePublishing } from "../src/scheduler/schedule.js";
 import { processJob } from "../src/scheduler/publisher.js";
 import { dispatchTick } from "../src/scheduler/dispatcher.js";
@@ -24,6 +25,16 @@ beforeAll(async () => {
   await connectSandbox(await login());
 });
 afterAll(stopApp);
+
+describe("photo matching", () => {
+  const overlap = (a: string, b: string) => [...topicKeys(a)].filter((k) => topicKeys(b).has(k)).length;
+  it("matches a photo to the post's subject, not just its category", () => {
+    expect(overlap("Children doing a science experiment with test tubes", "science lab")).toBeGreaterThan(0);
+    expect(overlap("Children doing a science experiment with test tubes", "play area")).toBe(0);
+    expect(overlap("Kids enjoying games outdoors", "play area")).toBeGreaterThan(0);
+    expect(overlap("Our school building and gate", "school building")).toBeGreaterThan(0);
+  });
+});
 
 describe("calendar planning", () => {
   it("puts an approved admission campaign on already-planned drafts, topping up to posts per week", async () => {

@@ -117,34 +117,70 @@ function words(text: string): string[] {
   return text.toLowerCase().split(/[^a-z\u0900-\u097f]+/).filter((w) => w.length > 2 && !GENERIC.has(w));
 }
 
+/** Words that mean the same subject, so "science" finds a photo tagged "lab" and "games" finds "play area". */
+const SUBJECTS: string[][] = [
+  ["science", "lab", "laboratory", "experiment", "chemistry", "physics", "biology", "microscope", "stem"],
+  ["computer", "coding", "robotics", "digital", "smart", "smartboard", "technology", "laptop"],
+  ["library", "book", "reading", "reader", "story", "storytelling"],
+  ["classroom", "class", "lesson", "teaching", "blackboard", "whiteboard", "desk"],
+  ["play", "playground", "ground", "games", "sport", "sports", "outdoor", "swing", "slide", "football", "cricket", "yoga", "running"],
+  ["art", "craft", "drawing", "painting", "colour", "color"],
+  ["music", "dance", "song", "singing", "instrument"],
+  ["building", "campus", "gate", "front", "entrance", "infrastructure"],
+  ["bus", "transport", "van", "pickup"],
+  ["safety", "cctv", "security", "guard", "first-aid", "nurse"],
+  ["assembly", "prayer", "morning"],
+  ["award", "trophy", "prize", "medal", "winner", "certificate", "result", "topper"],
+  ["festival", "celebration", "puja", "diwali", "holi", "chhath", "christmas", "independence", "republic"],
+  ["teacher", "staff", "faculty", "mentor"],
+  ["food", "tiffin", "lunch", "meal", "canteen", "nutrition", "healthy"],
+  ["parent", "ptm", "meeting"],
+  ["math", "maths", "mathematics", "abacus", "numbers"],
+];
+const SUBJECT_OF = new Map<string, number>(SUBJECTS.flatMap((g, i) => g.map((w) => [w, i] as [string, number])));
+
+/** Topic keys for a text: subject groups (g:N) plus any other meaningful word, singularised. */
+export function topicKeys(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const raw of words(text)) {
+    const w = raw.length > 4 && raw.endsWith("s") ? raw.slice(0, -1) : raw;
+    const g = SUBJECT_OF.get(w) ?? SUBJECT_OF.get(raw);
+    out.add(g === undefined ? w : `g:${g}`);
+  }
+  return out;
+}
+
 /**
- * The school's own approved photos, best match first. A photo scores for its tags/title matching the
- * category label, words in the scene, or the category's usual subjects (e.g. "play area" for School life).
- * Logos and small images are never used as backgrounds.
+ * The school's own approved photos, best match first. A photo is used only when its tags/title are about the
+ * same subject as the scene or the post (a science Reel never gets the play-area photo just because both are
+ * "School life"); the category then only breaks ties. Logos and small images are never used as backgrounds.
  */
-async function realPhotoFor(post: ContentPost, scene: string, skipIds: string[] = []): Promise<Background | null> {
+async function realPhotoFor(post: ContentPost, scene: string, skipIds: string[] = [], about = ""): Promise<Background | null> {
   const label = CATEGORY_LABEL[post.category].toLowerCase();
   const rows = await prisma.mediaAsset.findMany({
     where: { origin: { in: ["REAL_SCHOOL_PHOTO", "LICENSED_STOCK"] }, kind: "image", approvedForUse: true, NOT: [{ tags: { has: "auto-stock" } }, { tags: { has: "logo" } }, { id: { in: skipIds } }] },
     include: { _count: { select: { postMedia: true } } },
     orderBy: { createdAt: "desc" }, take: 200,
   });
-  const sceneWords = new Set(words(scene));
+  const sceneKeys = topicKeys(scene);
+  const postKeys = topicKeys(`${post.title} ${about}`);
   const affinity = CATEGORY_AFFINITY[post.category] ?? [];
   const scored = rows
     .filter((m) => (!m.containsIdentifiableStudents || m.consentDocumented) && Math.max(m.width ?? 0, m.height ?? 0) >= 1000 && !/logo/i.test(m.title ?? ""))
     .map((m) => {
       const text = [...m.tags, m.title ?? ""].join(" ").toLowerCase();
-      const tw = words(text);
-      let score = 0;
-      if (m.tags.some((t) => t.toLowerCase() === label || t.toLowerCase() === post.category.toLowerCase())) score += 5;
-      score += Math.min(4, tw.filter((w) => sceneWords.has(w)).length * 2);
-      if (affinity.some((a) => text.includes(a))) score += 2;
+      const keys = [...topicKeys(text)];
+      const inScene = keys.filter((k) => sceneKeys.has(k)).length;
+      const inPost = keys.filter((k) => postKeys.has(k)).length;
+      if (!inScene && !inPost) return { m, score: 0 };
+      let score = inScene * 4 + inPost * 2;
+      if (m.tags.some((t) => t.toLowerCase() === label || t.toLowerCase() === post.category.toLowerCase())) score += 1;
+      if (affinity.some((a) => text.includes(a))) score += 1;
       return { m, score };
     })
     .filter((x) => x.score > 0)
     // Best match first, then the least used, so the same photo isn't on every post.
-    .sort((a, b) => Number(b.score >= 4) - Number(a.score >= 4) || a.m._count.postMedia - b.m._count.postMedia || b.score - a.score);
+    .sort((a, b) => b.score - a.score || a.m._count.postMedia - b.m._count.postMedia);
   const best = scored[0]?.m;
   if (!best) return null;
   return { data: await readMedia(best), asset: best, note: best.origin === "LICENSED_STOCK" ? STOCK_NOTE : undefined };
@@ -156,9 +192,9 @@ async function realPhotoFor(post: ContentPost, scene: string, skipIds: string[] 
  * 2./3. licensed stock photo (Indian context only) and AI image, in the order chosen in Settings (visualSource);
  * 4. the free built-in brand illustration.
  */
-async function backgroundFor(post: ContentPost, scene: string, size: { width: number; height: number }, seed: number, brand: Brand, exclude?: string[], skipReal?: string[]): Promise<Background> {
+async function backgroundFor(post: ContentPost, scene: string, size: { width: number; height: number }, seed: number, brand: Brand, exclude?: string[], skipReal?: string[], about = ""): Promise<Background> {
   const label = CATEGORY_LABEL[post.category].toLowerCase();
-  const real = await realPhotoFor(post, scene, skipReal);
+  const real = await realPhotoFor(post, scene, skipReal, about);
   if (real) return real;
 
   const layout = size.height >= 1900 ? "story" : size.height === size.width ? "square" : "portrait";
@@ -263,14 +299,14 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
     const size = post.format === "STORY" ? SIZES.story : SIZES.portrait;
     const tpl: TemplateName = post.format === "STORY" ? (template === "tip_card" || template === "quote" ? "story" : "story") : template;
     const usesBg = !["tip_card", "quote"].includes(tpl);
-    const bg = usesBg ? await backgroundFor(post, copy.visualPrompt, size, seed, brand) : null;
+    const bg = usesBg ? await backgroundFor(post, copy.visualPrompt, size, seed, brand, undefined, undefined, `${copy.title} ${copy.overlayHeadline}`) : null;
     if (bg) await attach(post.id, bg.asset.id, "background");
     const final = await renderAndSave(post, tpl, size, { ...baseData, imageNote: bg?.note }, bg?.data, brand, seed);
     await attach(post.id, final.id, "final", 0);
     finals.push(final);
   } else if (post.format === "CAROUSEL") {
     const slides = copy.slides.length >= 3 ? copy.slides.slice(0, 8) : [{ headline: copy.overlayHeadline, body: copy.overlaySubtext }, ...copy.bullets.map((b) => ({ headline: b, body: "" })), { headline: copy.cta, body: "" }];
-    const bg = await backgroundFor(post, copy.visualPrompt, SIZES.portrait, seed, brand);
+    const bg = await backgroundFor(post, copy.visualPrompt, SIZES.portrait, seed, brand, undefined, undefined, `${copy.title} ${slides[0]?.headline ?? ""}`);
     await attach(post.id, bg.asset.id, "background");
     const total = slides.length;
     for (let i = 0; i < total; i++) {
@@ -315,7 +351,7 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
       const text = { headline: sc.headline, subtext: sc.subtext || undefined, cta: i === scenes.length - 1 ? copy.cta : undefined, label: i === 0 ? label : undefined, look };
       // Every other scene shows one of the school's own photos when there is a suitable one.
       if (i % 2 === 1) {
-        const real = await realPhotoFor(post, sc.visualPrompt || copy.visualPrompt, usedReal);
+        const real = await realPhotoFor(post, sc.visualPrompt || copy.visualPrompt, usedReal, `${sc.headline} ${sc.subtext}`);
         if (real) {
           usedReal.push(real.asset.id);
           await attach(post.id, real.asset.id, "source", i);
@@ -332,7 +368,7 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
       }
       // No footage: one still background per two scenes keeps generation cost low; others reuse it with a different move.
       if (i % 2 === 0 || !stillBg) {
-        stillBg = await backgroundFor(post, sc.visualPrompt || copy.visualPrompt, SIZES.story, seed + i, brand, exclude, usedReal);
+        stillBg = await backgroundFor(post, sc.visualPrompt || copy.visualPrompt, SIZES.story, seed + i, brand, exclude, usedReal, `${sc.headline} ${sc.subtext}`);
         if (stillBg.asset.origin === "REAL_SCHOOL_PHOTO") usedReal.push(stillBg.asset.id);
         await attach(post.id, stillBg.asset.id, "source", i);
       }

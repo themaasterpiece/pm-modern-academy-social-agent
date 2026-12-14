@@ -56,6 +56,7 @@ Non-negotiable rules:
 - Images are AI-generated illustrations: never describe them as real students, real events or "glimpses" from the school.
 - Captions: strong opening hook on line 1; natural Indian English, Hindi (Devanagari) or Hinglish (Roman script) as requested; concise; at most 2 emojis; one clear CTA; local relevance to Gaya where it fits. Facebook caption can be slightly longer and conversational; Instagram caption is tighter with line breaks. Do NOT put hashtags inside the captions.
 - On-image text (overlayHeadline ≤ 8 words, overlaySubtext ≤ 16 words) must be short, correctly spelt and in the post language.
+- Every picture must show what its text is saying: a post about science shows a science activity, a post about reading shows reading, never a generic playground or building. The caption, the on-image text, the pictures and the voiceover all tell the same story: hook first, then the pitch.
 - visualPrompt (and each scene's visualPrompt) is ONE plain sentence naming the subject, action and setting of a realistic Indian school or family scene, e.g. "students in uniform measuring plant growth in a sunny school garden". Be specific and varied (different places, activities and angles from recent posts); no style words, no text in the image — photographic style, lighting and safety rules are added automatically.
 ${insights ? `Recent performance learnings (use them):\n${insights}` : ""}`;
 }
@@ -103,10 +104,10 @@ export const REEL_BRIEF = `This is a REEL (vertical video, 25–35 seconds). Wri
 1. HOOK (2–3 s): a scroll-stopping line a Gaya parent instantly relates to: a surprising fact, a sharp question, or a common worry. Never start with the school's name or "Welcome".
 2. CONTEXT (3–4 s): why this matters for their child, in one plain sentence.
 3–5. EXPLANATION / SHOW (3–5 s each, 2 or 3 scenes): the concrete steps, moments or reasons, one idea per scene, each building on the previous (e.g. "First…", "Then…", "Finally…"). Use specific, visible actions, not slogans.
-6. TAKEAWAY (3–4 s): the payoff: what the child gains, or the one thing to remember.
+6. TAKEAWAY / PITCH (3–4 s): the payoff, and how PM Modern Academy gives the child this (stay general unless facts are approved below).
 7. CTA (3–4 s): one clear action (visit, call, WhatsApp, comment, save or share), naming the school.
 For every scene give: headline = the on-screen text (≤ 8 words, readable in 2 seconds), subtext (≤ 12 words, may be empty), durationSec, and visualPrompt = a concrete filmable shot for stock-footage search, e.g. "Indian school children in uniform lining up for morning assembly, wide shot". Each scene needs a DIFFERENT shot that matches its line; no scene shows text, logos or posters.
-voiceoverScript: 65–85 words in the post language, written to be spoken naturally over the scenes in the same order (hook first, CTA last), short sentences, warm and conversational; it may say more than the on-screen text but must not contradict it or add unapproved facts.
+voiceoverScript: 65–85 words in the post language, written to be spoken naturally over the scenes in the same order (hook first, then context, explanation, pitch, CTA last), each sentence about what is on screen at that moment, short sentences, warm and conversational; it may say more than the on-screen text but must not contradict it or add unapproved facts.
 captionFacebook/captionInstagram repeat the hook as the first line. slides = [].`;
 
 export async function generateCopy(input: CopyInput): Promise<Copy & { provider: string; model: string; costUsd: number }> {
@@ -132,10 +133,10 @@ export async function generateCopy(input: CopyInput): Promise<Copy & { provider:
     ? `School facts (approved profile): classes ${school.classesOffered ?? "Nursery to XII"}; facilities: ${school.facilities.join(", ") || "not listed"}; strengths: ${school.usps.join(", ") || "not listed"}; contact phone ${school.phone ?? "not set"}.`
     : "";
   const formatNeeds =
-    input.format === "CAROUSEL" ? "This is a CAROUSEL: give 4–6 slides (headline ≤ 7 words, body ≤ 25 words each). scenes = []." :
+    input.format === "CAROUSEL" ? "This is a CAROUSEL: give 4–6 slides that tell one story (headline ≤ 7 words, body ≤ 25 words each). Slide 1 = the HOOK (a sharp question, surprising fact or common parent worry). Middle slides = one clear point each that builds on the last. Last slide = the PITCH: how PM Modern Academy helps with exactly this, plus the CTA. visualPrompt = a shot of exactly what slide 1 is about. scenes = []." :
     input.format === "REEL" ? REEL_BRIEF :
-    input.format === "STORY" ? "This is a STORY (9:16): short overlay text, a single CTA. slides = [], scenes = []." :
-    "This is a single IMAGE post. slides = [], scenes = [].";
+    input.format === "STORY" ? "This is a STORY (9:16): overlayHeadline = the HOOK, overlaySubtext = the PITCH (what PM Modern Academy offers on this topic), a single CTA. visualPrompt = a shot of exactly what the hook is about. slides = [], scenes = []." :
+    "This is a single IMAGE post: overlayHeadline = the HOOK (a question or line a Gaya parent stops for), overlaySubtext = the PITCH (the benefit PM Modern Academy gives on this topic), cta = one clear action. visualPrompt = a shot of exactly what the headline is about. slides = [], scenes = [].";
   const prompt = `Create one ${input.format} post.
 Category: ${input.category} (${CATEGORY_LABEL[input.category]}).
 Language: ${input.language === "hi" ? "Hindi in Devanagari" : input.language === "hinglish" ? "Hinglish (Hindi–English mix in Roman script)" : "Indian English"}.
