@@ -1,7 +1,7 @@
 import sharp, { type Sharp, type OverlayOptions } from "sharp";
 import { prisma } from "../lib/db.js";
 import { readMedia } from "../lib/storage.js";
-import { renderTemplateSvg, TEMPLATE_INFO, type BrandContext, type Size, type TemplateData, type TemplateName } from "./templates.js";
+import { imageNoteSvg, renderTemplateSvg, TEMPLATE_INFO, type BrandContext, type Size, type TemplateData, type TemplateName } from "./templates.js";
 import { renderIllustration } from "./illustration.js";
 
 export async function loadBrandContext(): Promise<BrandContext & { logo?: Buffer }> {
@@ -57,7 +57,10 @@ export async function renderCreative(input: RenderInput): Promise<Buffer> {
   } else {
     base = sharp({ create: { width, height, channels: 3, background: brand.background } });
   }
-  const svg = renderTemplateSvg(input.template, input.size, input.data, brand);
+  let svg = renderTemplateSvg(input.template, input.size, input.data, brand);
+  if (info.usesBackground && input.background && input.data.imageNote) {
+    svg = svg.replace(/<\/svg>\s*$/, `${imageNoteSvg(input.data.imageNote, input.size, brand)}</svg>`);
+  }
   const layers: OverlayOptions[] = [{ input: Buffer.from(svg), top: 0, left: 0 }];
   if (brand.logo) {
     const logoH = height >= 1900 ? 130 : 110;
@@ -66,4 +69,19 @@ export async function renderCreative(input: RenderInput): Promise<Buffer> {
     layers.push({ input: logo, top, left: input.template === "quote" ? width - 72 - (await sharp(logo).metadata()).width! : 60 });
   }
   return base.composite(layers).flatten({ background: "#ffffff" }).jpeg({ quality: 90, chromaSubsampling: "4:4:4", mozjpeg: true }).toBuffer();
+}
+
+/** Transparent PNG with only the template's text, gradient and logo — laid over moving footage in Reels. */
+export async function renderOverlayPng(input: Omit<RenderInput, "background">): Promise<Buffer> {
+  const brand = input.brand ?? (await loadBrandContext());
+  const { width, height } = input.size;
+  let svg = renderTemplateSvg(input.template, input.size, input.data, brand);
+  if (input.data.imageNote) svg = svg.replace(/<\/svg>\s*$/, `${imageNoteSvg(input.data.imageNote, input.size, brand)}</svg>`);
+  const layers: OverlayOptions[] = [{ input: Buffer.from(svg), top: 0, left: 0 }];
+  if (brand.logo) {
+    const logoH = height >= 1900 ? 130 : 110;
+    const logo = await sharp(brand.logo).resize({ height: logoH, width: 420, fit: "inside" }).png().toBuffer();
+    layers.push({ input: logo, top: height >= 1900 ? 210 : 60, left: 60 });
+  }
+  return sharp({ create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite(layers).png().toBuffer();
 }

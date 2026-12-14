@@ -6,7 +6,7 @@
 
 | Suite | Where it ran | Result |
 |---|---|---|
-| API, scheduler, engine and unit tests (Vitest) | Node 22, PostgreSQL 16, Redis 7 | **87 / 87 passed** (about 15 s) |
+| API, scheduler, engine and unit tests (Vitest) | Node 22, PostgreSQL 16, Redis 7 | **101 / 101 passed** (about 30 s) |
 | Browser tests (Playwright, Chromium) | against the full **Docker Compose stack** on port 8090 | **15 / 15 passed** (about 35 s) |
 | Type checks | `tsc --noEmit` for API and dashboard | clean |
 | Production build | dashboard (Vite), API (tsc), both Docker images | succeeded |
@@ -30,7 +30,7 @@
 | Item | Why | How it will be checked |
 |---|---|---|
 | Real Meta Graph API (live mode) | needs the school's Meta app and Page | GO_LIVE.md step 7: one authorised test post |
-| Gemini, Cloudflare Workers AI, Claude, ElevenLabs, Replicate | need API keys | Settings → AI providers → **Test** for each key |
+| Pexels, Pixabay, Cloudflare Workers AI, Azure Speech, Gemini, Claude, Replicate (real accounts) | need API keys. The wire formats are tested against local fake servers | Settings → AI providers → **Test** for each key ([CREDENTIALS_PLAN.md](CREDENTIALS_PLAN.md)) |
 | SMTP email delivery | needs SMTP credentials | Notifications → Delivery channels → **Test** |
 | Cloudflare tunnel and Instagram fetching media from it | needs the NAS and tunnel | System health → Public media URL: reachable |
 
@@ -47,6 +47,8 @@
 9. Prisma downloaded its migration engine at container start (fails offline). It's now baked into the image, built for the runtime's OpenSSL.
 10. The tip card ignored its call-to-action. It's now drawn.
 11. Backups were world-readable. They're now owner-only.
+12. Built-in provider rows stored in the database meant "skip the built-in fallback" was ignored. The router now skips built-ins by name, so stock photos are tried before the plain illustration.
+13. Auto-downloaded stock photos would have been re-used as if they were admin-approved photos. They're now tagged and excluded, and each stock item is used only once in 6 months.
 
 ## Automated tests
 
@@ -70,24 +72,10 @@
 | 05-pages | every section loads without a page error | ✅ pass |
 | 06-rbac | a viewer can look but cannot approve, publish or stop | ✅ pass |
 
-### API, scheduler, engine, unit (Vitest)
+### API, scheduler, engine, AI services, unit (Vitest)
 
 | File | Test | Result |
 |---|---|---|
-| engine | calendar planning plans slots from the posting rules at the right IST times, idempotently | ✅ pass |
-| engine | analytics and self-improvement ingests insights for published posts and keeps history | ✅ pass |
-| engine | analytics and self-improvement weekly review adjusts the mix within bounds and never deletes history | ✅ pass |
-| engine | creative engine renders photo_headline at the platform size as JPEG | ✅ pass |
-| engine | creative engine renders tip_card at the platform size as JPEG | ✅ pass |
-| engine | creative engine renders admission_poster at the platform size as JPEG | ✅ pass |
-| engine | creative engine renders festival at the platform size as JPEG | ✅ pass |
-| engine | creative engine renders quote at the platform size as JPEG | ✅ pass |
-| engine | creative engine renders achievement at the platform size as JPEG | ✅ pass |
-| engine | creative engine renders carousel_cover at the platform size as JPEG | ✅ pass |
-| engine | creative engine renders carousel_content at the platform size as JPEG | ✅ pass |
-| engine | creative engine renders carousel_end at the platform size as JPEG | ✅ pass |
-| engine | creative engine renders story at the platform size as JPEG | ✅ pass |
-| engine | creative engine renders a Reel that meets Instagram's format rules | ✅ pass |
 | api | authentication and sessions rejects wrong passwords without revealing whether the email exists | ✅ pass |
 | api | authentication and sessions sets an httpOnly, SameSite=Strict session cookie | ✅ pass |
 | api | authentication and sessions requires a session for API routes | ✅ pass |
@@ -146,6 +134,34 @@
 | scheduler | duplicate and safety protection refuses to publish identical content twice within 7 days | ✅ pass |
 | scheduler | duplicate and safety protection final safety check blocks content edited to include fees | ✅ pass |
 | scheduler | STOP ALL PUBLISHING holds every waiting job, blocks the publisher, and resumes cleanly | ✅ pass |
+| engine | calendar planning plans slots from the posting rules at the right IST times, idempotently | ✅ pass |
+| engine | analytics and self-improvement ingests insights for published posts and keeps history | ✅ pass |
+| engine | analytics and self-improvement weekly review adjusts the mix within bounds and never deletes history | ✅ pass |
+| engine | creative engine renders photo_headline at the platform size as JPEG | ✅ pass |
+| engine | creative engine renders tip_card at the platform size as JPEG | ✅ pass |
+| engine | creative engine renders admission_poster at the platform size as JPEG | ✅ pass |
+| engine | creative engine renders festival at the platform size as JPEG | ✅ pass |
+| engine | creative engine renders quote at the platform size as JPEG | ✅ pass |
+| engine | creative engine renders achievement at the platform size as JPEG | ✅ pass |
+| engine | creative engine renders carousel_cover at the platform size as JPEG | ✅ pass |
+| engine | creative engine renders carousel_content at the platform size as JPEG | ✅ pass |
+| engine | creative engine renders carousel_end at the platform size as JPEG | ✅ pass |
+| engine | creative engine renders story at the platform size as JPEG | ✅ pass |
+| engine | creative engine renders a Reel that meets Instagram's format rules | ✅ pass |
+| aiservices | art direction turns a scene into a photographic brief with safe framing and stock queries | ✅ pass |
+| aiservices | art direction varies the shot by seed and adapts the layout for 9:16 | ✅ pass |
+| aiservices | art direction removes 'looking at camera' style posing from scene ideas | ✅ pass |
+| aiservices | art direction names brand colours | ✅ pass |
+| aiservices | provider wire formats (local fake servers, no real keys) Cloudflare FLUX.2 sends multipart form data at ~1 MP and decodes the image | ✅ pass |
+| aiservices | provider wire formats (local fake servers, no real keys) Cloudflare FLUX.1 schnell sends JSON with 8 steps | ✅ pass |
+| aiservices | provider wire formats (local fake servers, no real keys) Azure Speech sends escaped SSML with an Indian voice and returns MP3 | ✅ pass |
+| aiservices | provider wire formats (local fake servers, no real keys) Pexels: picks a large-enough photo and an HD portrait video file, with attribution | ✅ pass |
+| aiservices | provider wire formats (local fake servers, no real keys) Pixabay: uses key param, safesearch and downloads (no hotlinking) | ✅ pass |
+| aiservices | creatives with stock media and AI images without stock or AI keys, photo posts still use the built-in illustration | ✅ pass |
+| aiservices | creatives with stock media and AI images uses a licensed stock photo first, records the licence and never re-uses it | ✅ pass |
+| aiservices | creatives with stock media and AI images ai_first uses the AI image provider with the art-directed prompt, then marks it | ✅ pass |
+| aiservices | creatives with stock media and AI images allowBuiltin:false skips the built-in illustration so the next source can be tried | ✅ pass |
+| aiservices | creatives with stock media and AI images builds a Reel from stock footage with text overlays, voiceover timing and licence records | ✅ pass |
 | unit | crypto round-trips AES-256-GCM and uses a fresh IV each time | ✅ pass |
 | unit | crypto rejects tampered ciphertext | ✅ pass |
 | unit | crypto masks secrets | ✅ pass |

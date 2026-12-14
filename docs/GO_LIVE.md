@@ -13,7 +13,7 @@ Facebook** and signing in on Meta's own page.
 | 1 | Meta App ID and App Secret | `.env`: `META_APP_ID`, `META_APP_SECRET` (+ `META_CONFIG_ID` for Business apps) | **Yes**, to publish |
 | 2 | Switch to the real Meta API | `.env`: `META_MODE=live` | **Yes** |
 | 3 | Email for alerts | `.env`: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Recommended |
-| 4 | Free AI keys (better captions and images) | `.env`: `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`. Or **Settings → AI providers → Add provider** | Optional |
+| 4 | Free AI services: real stock photos/footage, AI photos, Indian voiceovers, captions | `.env`: `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, `AZURE_SPEECH_KEY` + `AZURE_SPEECH_REGION`, `GEMINI_API_KEY`. Or **Settings → AI providers → Add provider**. Step by step: [CREDENTIALS_PLAN.md](CREDENTIALS_PLAN.md) | Recommended (all free) |
 | 5 | Paid Claude key (best quality) | `.env`: `ANTHROPIC_API_KEY`, `AI_ALLOW_PAID=true`, `AI_MONTHLY_BUDGET_USD=10` | Optional |
 | 6 | School facts (fees, dates, results, achievements) | Dashboard: **Brand Kit → School profile / Approved facts**, **Admissions Campaigns** | Recommended |
 | 7 | Real school photos (with consent) | Dashboard: **Media Library → Upload** | Recommended |

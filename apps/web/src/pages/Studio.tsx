@@ -162,7 +162,7 @@ function VoiceTool() {
         <div className="space-y-3">
           <textarea className="input min-h-28" value={text} onChange={(e) => setText(e.target.value)} />
           <select className="input" value={lang} onChange={(e) => setLang(e.target.value)}>{Object.entries(LANG_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-          <button className="btn-primary w-full" disabled={busy} onClick={async () => { const r = await run(() => api.post("/api/studio/voice", { text, language: lang }), "Voiceover saved"); if (r) setRes(r); else toast("Add ElevenLabs or Google TTS in Settings → AI providers to enable voiceovers.", "info"); }}>{busy ? <Spinner /> : <Mic className="size-4" />} Generate voiceover</button>
+          <button className="btn-primary w-full" disabled={busy} onClick={async () => { const r = await run(() => api.post("/api/studio/voice", { text, language: lang }), "Voiceover saved"); if (r) setRes(r); else toast("Add the free Azure Speech key in Settings → AI providers to enable voiceovers (see docs/CREDENTIALS_PLAN.md).", "info"); }}>{busy ? <Spinner /> : <Mic className="size-4" />} Generate voiceover</button>
         </div>
       </Card>
       <Card title="Result">{res ? <audio src={res.media.url} controls className="w-full" /> : <p className="muted">The audio appears here.</p>}</Card>

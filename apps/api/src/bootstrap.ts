@@ -73,7 +73,15 @@ export async function bootstrap() {
   const budget = Number(process.env.AI_MONTHLY_BUDGET_USD ?? 10);
   if (env.ANTHROPIC_API_KEY) providers.push({ capability: "text", provider: "anthropic", label: "Claude (Anthropic)", key: env.ANTHROPIC_API_KEY, model: "claude-opus-5-5", priority: 0, isFree: false, allowPaid, monthlyCostLimitUsd: budget });
   if (env.GEMINI_API_KEY) providers.push({ capability: "text", provider: "gemini", label: "Gemini (free tier)", key: env.GEMINI_API_KEY, model: "gemini-2.5-flash", priority: 5, isFree: true, allowPaid: false, dailyLimit: 200 });
-  if (env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID) providers.push({ capability: "image", provider: "cloudflare", label: "Cloudflare Workers AI (FLUX schnell)", key: env.CLOUDFLARE_API_TOKEN, extra: { accountId: env.CLOUDFLARE_ACCOUNT_ID }, model: "@cf/black-forest-labs/flux-1-schnell", priority: 0, isFree: true, allowPaid: false, dailyLimit: 60 });
+  if (env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID) {
+    // Free allowance is 10,000 neurons/day: FLUX.2 klein ≈ 1,550 per 1 MP image (best quality), FLUX.1 schnell ≈ 50.
+    const cf = { key: env.CLOUDFLARE_API_TOKEN, extra: { accountId: env.CLOUDFLARE_ACCOUNT_ID }, isFree: true, allowPaid: false };
+    providers.push({ capability: "image", provider: "cloudflare", label: "Cloudflare FLUX.2 klein (best free quality)", model: "@cf/black-forest-labs/flux-2-klein-9b", priority: 0, dailyLimit: 5, ...cf });
+    providers.push({ capability: "image", provider: "cloudflare", label: "Cloudflare FLUX.1 schnell (free, fast)", model: "@cf/black-forest-labs/flux-1-schnell", priority: 1, dailyLimit: 80, ...cf });
+  }
+  if (env.PEXELS_API_KEY) providers.push({ capability: "stock", provider: "pexels", label: "Pexels (free stock photos & video)", key: env.PEXELS_API_KEY, priority: 0, isFree: true, allowPaid: false, dailyLimit: 1500 });
+  if (env.PIXABAY_API_KEY) providers.push({ capability: "stock", provider: "pixabay", label: "Pixabay (free stock photos & video)", key: env.PIXABAY_API_KEY, priority: 1, isFree: true, allowPaid: false, dailyLimit: 1500 });
+  if (env.AZURE_SPEECH_KEY && env.AZURE_SPEECH_REGION) providers.push({ capability: "voice", provider: "azure_tts", label: "Azure Speech (free F0, Indian voices)", key: env.AZURE_SPEECH_KEY, extra: { region: env.AZURE_SPEECH_REGION }, priority: 0, isFree: true, allowPaid: false, dailyLimit: 150 });
   for (const p of providers) {
     const exists = await prisma.aiProviderConfig.findUnique({ where: { capability_provider_label: { capability: p.capability, provider: p.provider, label: p.label } } });
     if (exists) continue;

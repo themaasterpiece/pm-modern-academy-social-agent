@@ -49,6 +49,10 @@ const schema = z.object({
   GEMINI_API_KEY: z.string().optional(),
   CLOUDFLARE_ACCOUNT_ID: z.string().optional(),
   CLOUDFLARE_API_TOKEN: z.string().optional(),
+  PEXELS_API_KEY: z.string().optional(),
+  PIXABAY_API_KEY: z.string().optional(),
+  AZURE_SPEECH_KEY: z.string().optional(),
+  AZURE_SPEECH_REGION: z.string().optional(),
 
   WORKER_CONCURRENCY: z.coerce.number().default(2),
   DISPATCH_INTERVAL_SEC: z.coerce.number().default(30),

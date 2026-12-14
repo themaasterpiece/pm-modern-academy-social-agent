@@ -28,6 +28,8 @@ export interface TemplateData {
   academicYear?: string;
   classes?: string[];
   swipeHint?: boolean;
+  /** Small corner note on photo backgrounds, e.g. "Representative image" for AI or stock pictures. */
+  imageNote?: string;
 }
 
 export type TemplateName =
@@ -130,6 +132,16 @@ function pattern(s: Size, b: BrandContext): string {
     <circle cx="60" cy="${s.height - 180}" r="160" fill="${rgba("#FFFFFF", 0.07)}"/>
     <circle cx="${s.width - 200}" cy="${s.height - 320}" r="70" fill="${rgba(b.accent, 0.25)}"/>
     <path d="M0 ${s.height * 0.62} Q ${s.width * 0.5} ${s.height * 0.52} ${s.width} ${s.height * 0.66} L ${s.width} ${s.height} L 0 ${s.height} Z" fill="${rgba("#FFFFFF", 0.05)}"/>`;
+}
+
+/** Small, legible corner note (top-right) for AI-generated or stock backgrounds. */
+export function imageNoteSvg(note: string, s: Size, b: BrandContext): string {
+  const size = 20;
+  const w = Math.round(note.length * size * 0.55 + 28);
+  const x = s.width - M - w + 20;
+  const y = s.height >= 1900 ? 232 : 40;
+  return `<g><rect x="${x}" y="${y}" rx="15" width="${w}" height="30" fill="${rgba("#000000", 0.38)}"/>
+    <text x="${x + w / 2}" y="${y + 21}" text-anchor="middle" font-family="${fontFamily(note, b.latinFont, b.hindiFont)}" font-size="${size}" font-weight="500" fill="#FFFFFF" fill-opacity="0.92">${esc(note)}</text></g>`;
 }
 
 export function renderTemplateSvg(name: TemplateName, s: Size, d: TemplateData, b: BrandContext): string {

@@ -11,7 +11,7 @@ import { istNow } from "../lib/time.js";
 import { idParam, parse } from "./_util.js";
 import type { AiProviderConfig } from "../generated/prisma/client.js";
 
-const CAPS = ["text", "image", "video", "voice"] as const;
+const CAPS = ["text", "image", "video", "voice", "stock"] as const;
 
 const createBody = z.object({
   capability: z.enum(CAPS),

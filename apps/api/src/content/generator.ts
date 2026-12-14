@@ -1,8 +1,12 @@
 import { ai } from "../ai/router.js";
 import { AiUnavailableError } from "../ai/types.js";
-import { loadBrandContext, renderCreative } from "../creative/compose.js";
+import { loadBrandContext, renderCreative, renderOverlayPng } from "../creative/compose.js";
+import { artDirection } from "../creative/artDirection.js";
 import { renderIllustration } from "../creative/illustration.js";
-import { renderReel, videoCover } from "../creative/reel.js";
+import { probeDuration, renderClipReel, videoCover, type ReelClip } from "../creative/reel.js";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { SIZES, type TemplateName } from "../creative/templates.js";
 import { prisma } from "../lib/db.js";
 import { sha256 } from "../lib/crypto.js";
@@ -19,8 +23,6 @@ import { CATEGORY_LABEL } from "./topics.js";
 import { schedulePublishing } from "../scheduler/schedule.js";
 import { snapshotVersion } from "./versions.js";
 
-const IMAGE_STYLE = "Photorealistic, natural daylight, culturally appropriate Indian school setting in Bihar, children in neat school uniforms, respectful and safe, warm and optimistic mood, high detail. Absolutely no text, letters, numbers, logos or watermarks.";
-
 function pickLanguage(seed: string, mix: { en: number; hi: number; hinglish: number }): "en" | "hi" | "hinglish" {
   let h = 0;
   for (const c of seed) h = (h * 33 + c.charCodeAt(0)) >>> 0;
@@ -30,27 +32,130 @@ function pickLanguage(seed: string, mix: { en: number; hi: number; hinglish: num
   return "hi";
 }
 
-/** Prefer an approved real school photo whose tags match; otherwise generate an illustrative AI image. */
-async function backgroundFor(post: ContentPost, prompt: string, size: { width: number; height: number }, seed: number): Promise<{ data: Buffer; asset: MediaAsset }> {
+type Brand = Awaited<ReturnType<typeof loadBrandContext>>;
+type Background = { data: Buffer; asset: MediaAsset; note?: string };
+
+export const AI_NOTE = "AI-generated image";
+export const STOCK_NOTE = "Representative image";
+
+/** "pexels:123"-style ids of stock media already downloaded recently, so posts don't repeat a picture. */
+async function usedStockIds(): Promise<string[]> {
+  const rows = await prisma.mediaAsset.findMany({
+    where: { tags: { has: "auto-stock" }, createdAt: { gte: new Date(Date.now() - 180 * 86400_000) } },
+    select: { tags: true }, orderBy: { createdAt: "desc" }, take: 800,
+  });
+  return rows.flatMap((r) => r.tags.filter((t) => t.startsWith("stock:")).map((t) => t.slice(6)));
+}
+
+function stockLicence(r: { license: string; author: string; source: string; sourceUrl: string }) {
+  return `${r.license}. By ${r.author} on ${r.source === "pexels" ? "Pexels" : "Pixabay"}: ${r.sourceUrl}`;
+}
+
+async function stockPhoto(post: ContentPost, queries: string[], size: { width: number; height: number }, seed: number, exclude: string[]): Promise<Background | null> {
+  const label = CATEGORY_LABEL[post.category].toLowerCase();
+  for (const query of queries.slice(0, 3)) {
+    try {
+      const r = await ai.stock({ purpose: `stock:${post.category}`, query, kind: "photo", orientation: size.height > size.width ? "portrait" : "square", exclude, seed });
+      exclude.push(r.externalId);
+      const asset = await saveMedia({
+        data: r.data, mimeType: r.mimeType, origin: "LICENSED_STOCK",
+        title: `Stock photo: ${query}`.slice(0, 200),
+        description: "Licensed stock photograph used as a representative image. It does not show PM Modern Academy students, staff or events.",
+        licenseInfo: stockLicence(r), aiProvider: r.provider, aiPrompt: query,
+        tags: [label, post.category.toLowerCase(), "representative", "auto-stock", `stock:${r.externalId}`],
+      });
+      return { data: r.data, asset, note: STOCK_NOTE };
+    } catch (err) {
+      if (err instanceof AiUnavailableError && !/No unused|No .*(photo|video)/i.test(err.message)) return null; // no stock provider configured/usable
+    }
+  }
+  return null;
+}
+
+async function aiImage(post: ContentPost, prompt: string, negativePrompt: string, size: { width: number; height: number }, seed: number): Promise<Background | null> {
+  const label = CATEGORY_LABEL[post.category].toLowerCase();
+  try {
+    const img = await ai.image({ purpose: `image:${post.category}`, prompt, negativePrompt, width: size.width, height: size.height, seed }, { allowBuiltin: false });
+    const asset = await saveMedia({
+      data: img.data, mimeType: img.mimeType, origin: "AI_GENERATED",
+      title: `AI illustration: ${post.title}`.slice(0, 200),
+      description: "AI-generated illustrative image — not a real photograph of PM Modern Academy students, staff or events.",
+      tags: [label, post.category.toLowerCase(), "illustrative"], aiProvider: img.provider, aiModel: img.model, aiPrompt: prompt,
+    });
+    return { data: img.data, asset, note: AI_NOTE };
+  } catch (err) {
+    logger.info({ err: (err as Error).message }, "no AI image provider available, trying the next source");
+    return null;
+  }
+}
+
+/**
+ * Background for a photo template, in this order:
+ * 1. an approved real school photo (or admin-uploaded licensed photo) tagged with the category;
+ * 2./3. licensed stock photo and AI image, in the order chosen in Settings (visualSource);
+ * 4. the free built-in brand illustration.
+ */
+async function backgroundFor(post: ContentPost, scene: string, size: { width: number; height: number }, seed: number, brand: Brand, exclude?: string[]): Promise<Background> {
   const label = CATEGORY_LABEL[post.category].toLowerCase();
   const real = await prisma.mediaAsset.findMany({
-    where: { origin: { in: ["REAL_SCHOOL_PHOTO", "LICENSED_STOCK"] }, kind: "image", approvedForUse: true, OR: [{ tags: { has: label } }, { tags: { has: post.category.toLowerCase() } }] },
+    where: {
+      origin: { in: ["REAL_SCHOOL_PHOTO", "LICENSED_STOCK"] }, kind: "image", approvedForUse: true,
+      OR: [{ tags: { has: label } }, { tags: { has: post.category.toLowerCase() } }],
+      NOT: { tags: { has: "auto-stock" } },
+    },
     include: { _count: { select: { postMedia: true } } },
     take: 30,
   });
   const usable = real.filter((m) => !m.containsIdentifiableStudents || m.consentDocumented).sort((a, b) => a._count.postMedia - b._count.postMedia);
-  if (usable.length) return { data: await readMedia(usable[0]), asset: usable[0] };
+  if (usable.length) return { data: await readMedia(usable[0]), asset: usable[0], note: usable[0].origin === "LICENSED_STOCK" ? STOCK_NOTE : undefined };
 
-  const fullPrompt = `${prompt}. ${IMAGE_STYLE}`;
-  const img = await ai.image({ purpose: `image:${post.category}`, prompt: fullPrompt, width: size.width, height: size.height, seed });
-  const origin = img.provider === "local_render" ? "RENDERED_CREATIVE" : "AI_GENERATED";
-  const asset = await saveMedia({
-    data: img.data, mimeType: img.mimeType, origin,
-    title: `${origin === "AI_GENERATED" ? "AI illustration" : "Brand illustration"}: ${post.title}`.slice(0, 200),
-    description: origin === "AI_GENERATED" ? "AI-generated illustrative image — not a real photograph of PM Modern Academy students, staff or events." : "Brand illustration rendered locally.",
-    tags: [label, post.category.toLowerCase(), "illustrative"], aiProvider: img.provider, aiModel: img.model, aiPrompt: fullPrompt,
-  });
-  return { data: img.data, asset };
+  const layout = size.height >= 1900 ? "story" : size.height === size.width ? "square" : "portrait";
+  const brief = artDirection({ scene, category: post.category, layout, seed, brandPrimary: brand.primary, brandSecondary: brand.secondary });
+  const settings = await getSettings();
+  const ex = exclude ?? (await usedStockIds());
+  const order = settings.visualSource === "ai_first" ? ["ai", "stock"] : ["stock", "ai"];
+  for (const src of order) {
+    const bg = src === "stock" ? await stockPhoto(post, brief.stockQueries, size, seed, ex) : await aiImage(post, brief.prompt, brief.negativePrompt, size, seed);
+    if (bg) return bg;
+  }
+  const data = await renderIllustration({ width: size.width, height: size.height, brand, seed, theme: `${label} ${scene}` });
+  const asset = await saveMedia({ data, mimeType: "image/png", origin: "RENDERED_CREATIVE", title: `Brand illustration: ${post.title}`.slice(0, 200), description: "Brand illustration rendered locally.", tags: [label, post.category.toLowerCase(), "illustrative"], aiProvider: "local_render", aiModel: "brand-illustration-v1" });
+  return { data, asset };
+}
+
+/** A licensed stock video clip for one Reel scene, or null if none is available. */
+async function stockClip(post: ContentPost, scene: string, minDurationSec: number, seed: number, exclude: string[]): Promise<{ data: Buffer; asset: MediaAsset } | null> {
+  const brief = artDirection({ scene, category: post.category, layout: "story", seed });
+  for (const query of brief.stockQueries.slice(0, 2)) {
+    try {
+      const r = await ai.stock({ purpose: `stock-video:${post.category}`, query, kind: "video", orientation: "portrait", minDurationSec, exclude, seed });
+      exclude.push(r.externalId);
+      const asset = await saveMedia({
+        data: r.data, mimeType: r.mimeType.startsWith("video/") ? r.mimeType : "video/mp4", origin: "LICENSED_STOCK",
+        title: `Stock clip: ${query}`.slice(0, 200), durationSec: r.durationSec, width: r.width, height: r.height,
+        description: "Licensed stock footage used as representative video. It does not show PM Modern Academy students, staff or events.",
+        licenseInfo: stockLicence(r), aiProvider: r.provider, aiPrompt: query,
+        tags: [CATEGORY_LABEL[post.category].toLowerCase(), post.category.toLowerCase(), "representative", "auto-stock", `stock:${r.externalId}`],
+      });
+      return { data: r.data, asset };
+    } catch (err) {
+      if (err instanceof AiUnavailableError && !/No unused|No .*(photo|video)/i.test(err.message)) return null;
+    }
+  }
+  return null;
+}
+
+async function audioDuration(audio: Buffer): Promise<number> {
+  const dir = await mkdtemp(path.join(tmpdir(), "vo-"));
+  try {
+    const f = path.join(dir, "a.bin");
+    await writeFile(f, audio);
+    return await probeDuration(f);
+  } catch {
+    return 0;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 async function attach(postId: string, mediaId: string, role: string, position = 0) {
@@ -88,58 +193,76 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
     const size = post.format === "STORY" ? SIZES.story : SIZES.portrait;
     const tpl: TemplateName = post.format === "STORY" ? (template === "tip_card" || template === "quote" ? "story" : "story") : template;
     const usesBg = !["tip_card", "quote"].includes(tpl);
-    const bg = usesBg ? await backgroundFor(post, copy.visualPrompt, size, seed) : null;
+    const bg = usesBg ? await backgroundFor(post, copy.visualPrompt, size, seed, brand) : null;
     if (bg) await attach(post.id, bg.asset.id, "background");
-    const final = await renderAndSave(post, tpl, size, baseData, bg?.data, brand, seed);
+    const final = await renderAndSave(post, tpl, size, { ...baseData, imageNote: bg?.note }, bg?.data, brand, seed);
     await attach(post.id, final.id, "final", 0);
     finals.push(final);
   } else if (post.format === "CAROUSEL") {
     const slides = copy.slides.length >= 3 ? copy.slides.slice(0, 8) : [{ headline: copy.overlayHeadline, body: copy.overlaySubtext }, ...copy.bullets.map((b) => ({ headline: b, body: "" })), { headline: copy.cta, body: "" }];
-    const bg = await backgroundFor(post, copy.visualPrompt, SIZES.portrait, seed);
+    const bg = await backgroundFor(post, copy.visualPrompt, SIZES.portrait, seed, brand);
     await attach(post.id, bg.asset.id, "background");
     const total = slides.length;
     for (let i = 0; i < total; i++) {
       const s = slides[i];
       const tpl: TemplateName = i === 0 ? "carousel_cover" : i === total - 1 ? "carousel_end" : "carousel_content";
       const final = await renderAndSave(post, tpl, SIZES.portrait,
-        { headline: s.headline, subtext: s.body || undefined, cta: i === total - 1 ? copy.cta : undefined, label: i === 0 ? label : undefined, swipeHint: i === 0, slideNumber: i, slideTotal: total - 1 },
+        { headline: s.headline, subtext: s.body || undefined, cta: i === total - 1 ? copy.cta : undefined, label: i === 0 ? label : undefined, swipeHint: i === 0, slideNumber: i, slideTotal: total - 1, imageNote: i === 0 ? bg.note : undefined },
         i === 0 ? bg.data : undefined, brand, seed + i);
       await attach(post.id, final.id, "final", i);
       finals.push(final);
     }
   } else if (post.format === "REEL") {
     const scenes = copy.scenes.length ? copy.scenes.slice(0, 6) : [{ headline: copy.overlayHeadline, subtext: copy.overlaySubtext, visualPrompt: copy.visualPrompt, durationSec: 4 }, { headline: copy.cta, subtext: brand.schoolName, visualPrompt: copy.visualPrompt, durationSec: 4 }];
-    const frames: Buffer[] = [];
-    let firstBg: MediaAsset | null = null;
+
+    // Voiceover first, so scene lengths can follow the narration.
+    const script = copy.voiceoverScript || scenes.map((s) => s.headline.replace(/[.!?]*$/, ".")).join(" ");
+    let audio: Buffer | undefined;
+    try {
+      const v = await ai.voice({ purpose: "voiceover", text: script, language: (post.language as "en" | "hi" | "hinglish") ?? "en" });
+      if (v.data.length) {
+        audio = v.data;
+        const va = await saveMedia({ data: v.data, mimeType: v.mimeType, origin: "AI_GENERATED", title: `Voiceover: ${post.title}`.slice(0, 200), aiProvider: v.provider, aiModel: v.model, aiPrompt: script });
+        await attach(post.id, va.id, "voiceover");
+      }
+    } catch (err) {
+      logger.warn({ err: (err as Error).message }, "voiceover unavailable, using silent track");
+    }
+    let durations = scenes.map((s) => Math.min(6, Math.max(2.5, s.durationSec || 4)));
+    if (audio) {
+      const need = (await audioDuration(audio)) + 0.8 + 0.5 * (scenes.length - 1);
+      const have = durations.reduce((a, b) => a + b, 0);
+      if (need > have) durations = durations.map((d) => +(d * Math.min(1.8, need / have)).toFixed(2));
+    }
+
+    const exclude = await usedStockIds();
+    const clips: ReelClip[] = [];
+    let stillBg: Background | null = null;
+    let anyStock = false, anyAi = false;
     for (let i = 0; i < scenes.length; i++) {
       const sc = scenes[i];
-      // One AI image per two scenes keeps generation cost low; others reuse with a different crop/zoom.
-      let bgData: Buffer;
-      if (i % 2 === 0 || !firstBg) {
-        const bg = await backgroundFor(post, sc.visualPrompt || copy.visualPrompt, SIZES.story, seed + i);
-        await attach(post.id, bg.asset.id, "source", i);
-        bgData = bg.data;
-        firstBg ??= bg.asset;
-      } else {
-        bgData = await readMedia(firstBg);
+      const text = { headline: sc.headline, subtext: sc.subtext || undefined, cta: i === scenes.length - 1 ? copy.cta : undefined, label: i === 0 ? label : undefined };
+      const clip = await stockClip(post, sc.visualPrompt || copy.visualPrompt, durations[i], seed + i, exclude);
+      if (clip) {
+        anyStock = true;
+        await attach(post.id, clip.asset.id, "source", i);
+        clips.push({ kind: "video", video: clip.data, durationSec: durations[i], overlay: await renderOverlayPng({ template: "story", size: SIZES.story, data: { ...text, imageNote: i === 0 ? STOCK_NOTE : undefined }, brand, seed: seed + i }) });
+        continue;
       }
-      frames.push(await renderCreative({ template: "story", size: SIZES.story, data: { headline: sc.headline, subtext: sc.subtext || undefined, cta: i === scenes.length - 1 ? copy.cta : undefined, label: i === 0 ? label : undefined }, background: bgData, brand, seed: seed + i }));
-    }
-    let audio: Buffer | undefined;
-    if (copy.voiceoverScript) {
-      try {
-        const v = await ai.voice({ purpose: "voiceover", text: copy.voiceoverScript, language: (post.language as "en" | "hi" | "hinglish") ?? "en" });
-        if (v.data.length) {
-          audio = v.data;
-          const va = await saveMedia({ data: v.data, mimeType: v.mimeType, origin: "AI_GENERATED", title: `Voiceover: ${post.title}`, aiProvider: v.provider, aiModel: v.model, aiPrompt: copy.voiceoverScript });
-          await attach(post.id, va.id, "voiceover");
-        }
-      } catch (err) {
-        logger.warn({ err: (err as Error).message }, "voiceover unavailable, using silent track");
+      // No footage: one still background per two scenes keeps generation cost low; others reuse it with a different move.
+      if (i % 2 === 0 || !stillBg) {
+        stillBg = await backgroundFor(post, sc.visualPrompt || copy.visualPrompt, SIZES.story, seed + i, brand, exclude);
+        await attach(post.id, stillBg.asset.id, "source", i);
       }
+      if (stillBg.note === AI_NOTE) anyAi = true; else if (stillBg.note) anyStock = true;
+      clips.push({ kind: "still", durationSec: durations[i], frame: await renderCreative({ template: "story", size: SIZES.story, data: { ...text, imageNote: stillBg.note }, background: stillBg.data, brand, seed: seed + i }) });
     }
-    const reel = await renderReel({ frames, durations: scenes.map((s) => Math.min(6, Math.max(2.5, s.durationSec || 4))), audio });
-    const video = await saveMedia({ data: reel.data, mimeType: "video/mp4", origin: "RENDERED_CREATIVE", title: `Reel: ${post.title}`.slice(0, 200), durationSec: reel.durationSec, width: 1080, height: 1920, tags: [post.category.toLowerCase(), "final", "reel"] });
+    const reel = await renderClipReel({ clips, audio });
+    const video = await saveMedia({
+      data: reel.data, mimeType: "video/mp4", origin: "RENDERED_CREATIVE", title: `Reel: ${post.title}`.slice(0, 200), durationSec: reel.durationSec, width: 1080, height: 1920,
+      description: anyStock || anyAi ? `Uses ${[anyStock ? "licensed stock footage/photos" : "", anyAi ? "AI-generated images" : ""].filter(Boolean).join(" and ")} as representative visuals.` : undefined,
+      tags: [post.category.toLowerCase(), "final", "reel"],
+    });
     await attach(post.id, video.id, "final", 0);
     const cover = await saveMedia({ data: await videoCover(reel.data, 1), mimeType: "image/jpeg", origin: "RENDERED_CREATIVE", title: `Reel cover: ${post.title}`.slice(0, 200) });
     await attach(post.id, cover.id, "cover", 0);

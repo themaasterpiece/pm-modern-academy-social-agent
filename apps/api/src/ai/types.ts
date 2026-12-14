@@ -1,6 +1,6 @@
 import type { z } from "zod";
 
-export type Capability = "text" | "image" | "video" | "voice";
+export type Capability = "text" | "image" | "video" | "voice" | "stock";
 
 export interface ProviderContext {
   apiKey?: string;
@@ -64,6 +64,32 @@ export interface VoiceRequest {
   language: "en" | "hi" | "hinglish";
 }
 
+/** Licensed stock photo/video search (Pexels, Pixabay). Results are real photographs/footage, never of PM Modern Academy. */
+export interface StockRequest {
+  purpose: string;
+  /** Search terms in English, e.g. "indian students reading classroom". */
+  query: string;
+  kind: "photo" | "video";
+  orientation: "portrait" | "square" | "landscape";
+  /** For video: minimum clip length. */
+  minDurationSec?: number;
+  /** "source:id" values already used, so the same clip/photo is not reused. */
+  exclude?: string[];
+  seed?: number;
+}
+
+export interface StockResult extends BinaryResult {
+  /** "pexels:12345" */
+  externalId: string;
+  source: "pexels" | "pixabay";
+  author: string;
+  sourceUrl: string;
+  license: string;
+  width: number;
+  height: number;
+  durationSec?: number;
+}
+
 export interface TextProvider {
   name: string;
   supportsWebSearch?: boolean;
@@ -80,6 +106,11 @@ export interface VideoProvider {
 export interface VoiceProvider {
   name: string;
   synthesize(req: VoiceRequest, ctx: ProviderContext): Promise<BinaryResult>;
+}
+
+export interface StockProvider {
+  name: string;
+  search(req: StockRequest, ctx: ProviderContext): Promise<StockResult>;
 }
 
 export class ProviderError extends Error {

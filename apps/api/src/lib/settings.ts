@@ -36,6 +36,12 @@ export interface Settings {
   enquiryWebhookToken: string | null;
   /** Default campaign link used in Facebook captions (school website / admission form). */
   defaultLinkUrl: string | null;
+  /**
+   * Where photo backgrounds come from when no approved school photo matches:
+   * stock_first = licensed real photos/footage (Pexels/Pixabay) before AI images; ai_first = AI images first.
+   * Either way the free built-in illustration is the last resort, and the creative is marked "Representative image".
+   */
+  visualSource: "stock_first" | "ai_first";
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -68,6 +74,7 @@ export const DEFAULT_SETTINGS: Settings = {
   reelsPerWeek: 4,
   enquiryWebhookToken: null,
   defaultLinkUrl: null,
+  visualSource: "stock_first",
 };
 
 const KEY = "settings";

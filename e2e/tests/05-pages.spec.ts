@@ -44,8 +44,10 @@ test("settings switches operating mode and never shows API keys", async ({ page 
   await expect(page.getByTestId("mode-autonomous")).toContainText("active");
   await page.getByTestId("mode-approval").click();
   await expect(page.getByTestId("mode-approval")).toContainText("active");
+  await expect(page.getByTestId("visual-source")).toHaveValue("stock_first");
   await page.getByRole("tab", { name: "AI providers & costs" }).click();
   await expect(page.getByText("Built-in templates (offline)")).toBeVisible();
+  await expect(page.getByText("Stock photos & video (real footage, free licence)")).toBeVisible();
   expect(await page.content()).not.toMatch(/sk-ant-|AIza[0-9A-Za-z_-]{20}/);
   await page.getByRole("tab", { name: "System health" }).click();
   await expect(page.getByTestId("health")).toContainText("Database");

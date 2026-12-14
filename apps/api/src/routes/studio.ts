@@ -7,6 +7,7 @@ import { generateCopy } from "../content/captions.js";
 import { selectHashtags } from "../content/hashtags.js";
 import { loadBrandContext, renderCreative } from "../creative/compose.js";
 import { SIZES, TEMPLATE_INFO, type TemplateName } from "../creative/templates.js";
+import { artDirection } from "../creative/artDirection.js";
 import { readMedia, saveMedia } from "../lib/storage.js";
 import { badRequest } from "../lib/errors.js";
 import { mediaDto } from "./media.js";
@@ -31,10 +32,12 @@ export async function studioRoutes(app: FastifyInstance) {
 
   /** Generate an AI illustration and store it in the media library (labelled AI-generated). */
   app.post("/image", { preHandler: requireAuth("content:edit") }, async (req) => {
-    const b = parse(z.object({ prompt: z.string().min(5).max(2000), size: SIZE.default("portrait") }), req.body);
+    const b = parse(z.object({ prompt: z.string().min(5).max(2000), size: SIZE.default("portrait"), category: CATEGORY.default("SCHOOL_LIFE"), artDirection: z.boolean().default(true) }), req.body);
     const size = SIZES[b.size];
-    const prompt = `${b.prompt}. Photorealistic, culturally appropriate Indian school setting, respectful. No text, letters or logos.`;
-    const img = await ai.image({ purpose: "studio:image", prompt, width: size.width, height: size.height });
+    const brand = await loadBrandContext();
+    const brief = artDirection({ scene: b.prompt, category: b.category, layout: b.size, seed: Date.now() % 100000, brandPrimary: brand.primary, brandSecondary: brand.secondary });
+    const prompt = b.artDirection ? brief.prompt : `${b.prompt}. No text, letters or logos.`;
+    const img = await ai.image({ purpose: "studio:image", prompt, negativePrompt: brief.negativePrompt, width: size.width, height: size.height });
     const origin = img.provider === "local_render" ? "RENDERED_CREATIVE" : "AI_GENERATED";
     const asset = await saveMedia({ data: img.data, mimeType: img.mimeType, origin, title: `AI image: ${b.prompt.slice(0, 80)}`, tags: ["studio", "illustrative"], aiProvider: img.provider, aiModel: img.model, aiPrompt: prompt, uploadedBy: req.user!.id, description: origin === "AI_GENERATED" ? "AI-generated illustrative image — not a real photograph." : undefined });
     return { media: mediaDto(asset), provider: img.provider };

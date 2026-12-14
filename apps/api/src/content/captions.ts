@@ -56,7 +56,7 @@ Non-negotiable rules:
 - Images are AI-generated illustrations: never describe them as real students, real events or "glimpses" from the school.
 - Captions: strong opening hook on line 1; natural Indian English, Hindi (Devanagari) or Hinglish (Roman script) as requested; concise; at most 2 emojis; one clear CTA; local relevance to Gaya where it fits. Facebook caption can be slightly longer and conversational; Instagram caption is tighter with line breaks. Do NOT put hashtags inside the captions.
 - On-image text (overlayHeadline ≤ 8 words, overlaySubtext ≤ 16 words) must be short, correctly spelt and in the post language.
-- visualPrompt describes a realistic, culturally appropriate Indian school scene for an image model, with NO text, letters or logos in the image.
+- visualPrompt (and each scene's visualPrompt) is ONE plain sentence naming the subject, action and setting of a realistic Indian school or family scene, e.g. "students in uniform measuring plant growth in a sunny school garden". Be specific and varied (different places, activities and angles from recent posts); no style words, no text in the image — photographic style, lighting and safety rules are added automatically.
 ${insights ? `Recent performance learnings (use them):\n${insights}` : ""}`;
 }
 

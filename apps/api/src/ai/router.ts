@@ -10,12 +10,13 @@ import { geminiImageProvider, geminiTextProvider } from "./providers/gemini.js";
 import { openaiCompatImageProvider, pollinationsImageProvider } from "./providers/openaiCompat.js";
 import { replicateVideoProvider } from "./providers/replicate.js";
 import { templateTextProvider } from "./providers/template.js";
-import { elevenLabsProvider, googleTtsProvider, silentVoiceProvider } from "./providers/voice.js";
+import { azureTtsProvider, elevenLabsProvider, googleTtsProvider, silentVoiceProvider } from "./providers/voice.js";
+import { pexelsProvider, pixabayProvider } from "./providers/stock.js";
 import { localRenderImageProvider } from "../creative/illustration.js";
 import { localFfmpegVideoProvider } from "../creative/reel.js";
 import {
   AiUnavailableError, ProviderError,
-  type BinaryResult, type Capability, type ImageProvider, type ImageRequest, type ProviderContext,
+  type BinaryResult, type Capability, type ImageProvider, type ImageRequest, type ProviderContext, type StockProvider, type StockRequest, type StockResult,
   type TextProvider, type TextRequest, type TextResult, type VideoProvider, type VideoRequest, type VoiceProvider, type VoiceRequest,
 } from "./types.js";
 
@@ -36,18 +37,25 @@ export const VIDEO_PROVIDERS: Record<string, VideoProvider> = {
   replicate: replicateVideoProvider,
 };
 export const VOICE_PROVIDERS: Record<string, VoiceProvider> = {
+  azure_tts: azureTtsProvider,
   elevenlabs: elevenLabsProvider,
   google_tts: googleTtsProvider,
   silent: silentVoiceProvider,
 };
 
-const BUILTIN_DEFAULT: Record<Capability, string> = { text: "template", image: "local_render", video: "local_ffmpeg", voice: "silent" };
+export const STOCK_PROVIDERS: Record<string, StockProvider> = {
+  pexels: pexelsProvider,
+  pixabay: pixabayProvider,
+};
+
+/** Stock search has no built-in fallback: without a key the agent uses AI images or brand illustrations instead. */
+const BUILTIN_DEFAULT: Partial<Record<Capability, string>> = { text: "template", image: "local_render", video: "local_ffmpeg", voice: "silent" };
 
 /** Test hook: override providers. */
 export const providerOverrides: Partial<Record<Capability, Record<string, unknown>>> = {};
 
 function registry(cap: Capability): Record<string, unknown> {
-  const base = cap === "text" ? TEXT_PROVIDERS : cap === "image" ? IMAGE_PROVIDERS : cap === "video" ? VIDEO_PROVIDERS : VOICE_PROVIDERS;
+  const base = cap === "text" ? TEXT_PROVIDERS : cap === "image" ? IMAGE_PROVIDERS : cap === "video" ? VIDEO_PROVIDERS : cap === "stock" ? STOCK_PROVIDERS : VOICE_PROVIDERS;
   return { ...base, ...(providerOverrides[cap] ?? {}) };
 }
 
@@ -57,7 +65,8 @@ async function candidates(cap: Capability): Promise<Candidate[]> {
   const configs = await prisma.aiProviderConfig.findMany({ where: { capability: cap, enabled: true }, orderBy: { priority: "asc" } });
   const list: Candidate[] = configs.map((c) => ({ config: c, name: c.provider }));
   // The offline/built-in provider is always the last resort (free, no key).
-  if (!list.some((c) => c.name === BUILTIN_DEFAULT[cap])) list.push({ config: null, name: BUILTIN_DEFAULT[cap] });
+  const builtin = BUILTIN_DEFAULT[cap];
+  if (builtin && !list.some((c) => c.name === builtin)) list.push({ config: null, name: builtin });
   return list;
 }
 
@@ -107,7 +116,7 @@ async function run<R extends { model: string; costUsd?: number }>(
   for (const cand of await candidates(cap)) {
     const provider = reg[cand.name] as (TextProvider & ImageProvider) | undefined;
     if (!provider) { reasons.push(`${cand.name}: not implemented`); continue; }
-    if (!cand.config && opts.allowBuiltin === false) continue;
+    if (opts.allowBuiltin === false && (!cand.config || cand.name === BUILTIN_DEFAULT[cap])) continue;
     if (opts.requireWebSearch && !(provider as TextProvider).supportsWebSearch) { reasons.push(`${cand.name}: no web search`); continue; }
     if (cand.config) {
       const blocked = await blockReason(cand.config);
@@ -155,14 +164,18 @@ export const ai = {
       allowBuiltin: !!req.templateFallback,
     });
   },
-  image(req: ImageRequest): Promise<BinaryResult & { provider: string }> {
-    return run("image", req.purpose, (p, ctx) => (p as ImageProvider).generate(req, ctx));
+  /** allowBuiltin: false skips the local brand-illustration fallback (used when stock photos come next). */
+  image(req: ImageRequest, opts: { allowBuiltin?: boolean } = {}): Promise<BinaryResult & { provider: string }> {
+    return run("image", req.purpose, (p, ctx) => (p as ImageProvider).generate(req, ctx), { allowBuiltin: opts.allowBuiltin });
   },
   video(req: VideoRequest): Promise<BinaryResult & { provider: string }> {
     return run("video", req.purpose, (p, ctx) => (p as VideoProvider).generate(req, ctx));
   },
   voice(req: VoiceRequest): Promise<BinaryResult & { provider: string }> {
     return run("voice", req.purpose, (p, ctx) => (p as VoiceProvider).synthesize(req, ctx));
+  },
+  stock(req: StockRequest): Promise<StockResult & { provider: string }> {
+    return run("stock", req.purpose, (p, ctx) => (p as StockProvider).search(req, ctx));
   },
 };
 
@@ -182,7 +195,15 @@ export async function testProvider(id: string): Promise<{ ok: boolean; message: 
       const r = await (provider as ImageProvider).generate({ purpose: "test", prompt: "a simple blue gradient", width: 512, height: 512 }, ctxFor(c));
       return { ok: true, message: `Image ${r.data.length} bytes (${r.model})` };
     }
-    return { ok: true, message: "Configuration saved (video/voice are verified on first use to avoid cost)" };
+    if (cap === "stock") {
+      const r = await (provider as StockProvider).search({ purpose: "test", query: "students reading books", kind: "photo", orientation: "portrait" }, ctxFor(c));
+      return { ok: true, message: `Found a photo by ${r.author} (${r.source}, ${Math.round(r.data.length / 1024)} KB)` };
+    }
+    if (cap === "voice" && c.isFree) {
+      const r = await (provider as VoiceProvider).synthesize({ purpose: "test", text: "Namaste. Welcome to PM Modern Academy.", language: "en" }, ctxFor(c));
+      return { ok: true, message: `Voice ${r.model}: ${Math.round(r.data.length / 1024)} KB of audio` };
+    }
+    return { ok: true, message: "Configuration saved (paid video/voice are verified on first use to avoid cost)" };
   } catch (err) {
     return { ok: false, message: (err as Error).message };
   }

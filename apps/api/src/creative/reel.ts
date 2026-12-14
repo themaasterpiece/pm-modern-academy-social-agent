@@ -117,3 +117,75 @@ export const localFfmpegVideoProvider: VideoProvider = {
     return { data, mimeType: "video/mp4", model: "ffmpeg-kenburns-v1", costUsd: 0 };
   },
 };
+
+export type ReelClip =
+  /** Licensed stock footage, cropped to 9:16, with a transparent text/brand overlay (PNG, same size as the reel). */
+  | { kind: "video"; video: Buffer; overlay: Buffer; durationSec: number }
+  /** A finished still frame (text already drawn) that gets a slow Ken Burns move. */
+  | { kind: "still"; frame: Buffer; durationSec: number };
+
+/**
+ * Builds a Reel from real footage and/or stills: each clip is scaled and centre-cropped to 9:16, trimmed (or
+ * looped if it is too short), given a light, consistent grade, overlaid with brand text, and joined with
+ * cross-fades. Same output spec as renderReel (H.264 High, yuv420p, 30 fps, AAC 48 kHz, faststart).
+ */
+export async function renderClipReel(input: { clips: ReelClip[]; audio?: Buffer; width?: number; height?: number; fps?: number; transition?: number }): Promise<{ data: Buffer; durationSec: number }> {
+  const W = input.width ?? 1080, H = input.height ?? 1920, fps = input.fps ?? 30, T = input.transition ?? 0.5;
+  const clips = input.clips;
+  if (!clips.length) throw new Error("no clips");
+  const dir = await mkdtemp(path.join(tmpdir(), "clipreel-"));
+  try {
+    const args: string[] = [];
+    const filters: string[] = [];
+    let idx = 0;
+    for (let i = 0; i < clips.length; i++) {
+      const c = clips[i];
+      const d = c.durationSec.toFixed(3);
+      if (c.kind === "video") {
+        const v = path.join(dir, `c${i}.mp4`), o = path.join(dir, `o${i}.png`);
+        await writeFile(v, c.video);
+        await writeFile(o, await sharp(c.overlay).resize(W, H, { fit: "fill" }).png().toBuffer());
+        args.push("-stream_loop", "-1", "-t", d, "-i", v, "-loop", "1", "-framerate", String(fps), "-t", d, "-i", o);
+        const vi = idx++, oi = idx++;
+        filters.push(
+          `[${vi}:v]fps=${fps},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H},setsar=1,` +
+          `eq=contrast=1.04:saturation=0.94:brightness=-0.01,trim=0:${d},setpts=PTS-STARTPTS[b${i}]`,
+          `[b${i}][${oi}:v]overlay=0:0:format=auto,format=yuv420p,setsar=1[v${i}]`,
+        );
+      } else {
+        const f = path.join(dir, `f${i}.jpg`);
+        await writeFile(f, await sharp(c.frame).resize(W, H, { fit: "cover" }).jpeg({ quality: 92 }).toBuffer());
+        args.push("-framerate", String(fps), "-loop", "1", "-t", d, "-i", f);
+        const zi = i % 2 === 0 ? "1.0+0.0010*on" : "1.10-0.0010*on";
+        filters.push(`[${idx++}:v]scale=${Math.round(W * 1.12)}:${Math.round(H * 1.12)},zoompan=z='${zi}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=${fps},setsar=1,format=yuv420p[v${i}]`);
+      }
+    }
+    const audioIndex = idx;
+    if (input.audio && input.audio.length) {
+      const a = path.join(dir, "audio.bin");
+      await writeFile(a, input.audio);
+      args.push("-i", a);
+    } else {
+      args.push("-f", "lavfi", "-t", "600", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000");
+    }
+    let last = "v0";
+    let offset = clips[0].durationSec;
+    for (let i = 1; i < clips.length; i++) {
+      offset -= T;
+      filters.push(`[${last}][v${i}]xfade=transition=fade:duration=${T}:offset=${offset.toFixed(3)}[x${i}]`);
+      last = `x${i}`;
+      offset += clips[i].durationSec;
+    }
+    const total = clips.reduce((a, c) => a + c.durationSec, 0) - T * (clips.length - 1);
+    filters.push(`[${audioIndex}:a]aresample=48000,apad,atrim=0:${total.toFixed(3)},aformat=channel_layouts=stereo[aout]`);
+    const out = path.join(dir, "out.mp4");
+    await runFfmpeg([
+      ...args, "-filter_complex", filters.join(";"), "-map", `[${last}]`, "-map", "[aout]", "-sn",
+      "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", String(fps),
+      "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", "-t", total.toFixed(3), out,
+    ]);
+    return { data: await readFile(out), durationSec: await probeDuration(out) };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

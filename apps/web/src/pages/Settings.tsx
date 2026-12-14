@@ -34,7 +34,7 @@ function General() {
   const mixTotal = Object.values(s.categoryMix as Record<string, number>).reduce((a, b) => a + b, 0);
   const langTotal = s.defaultLanguageMix.en + s.defaultLanguageMix.hi + s.defaultLanguageMix.hinglish;
   const save = (patch?: any) => run(async () => {
-    const body = patch ?? { categoryMix: s.categoryMix, admissionSeasonBoost: s.admissionSeasonBoost, admissionSeasonMonths: s.admissionSeasonMonths, autoAdjustMix: s.autoAdjustMix, generateAheadHours: s.generateAheadHours, planAheadDays: s.planAheadDays, missedGraceMinutes: s.missedGraceMinutes, maxPublishAttempts: s.maxPublishAttempts, defaultLanguageMix: s.defaultLanguageMix, maxHashtags: s.maxHashtags, requireApprovalForAdmissions: s.requireApprovalForAdmissions, defaultLinkUrl: s.defaultLinkUrl || null };
+    const body = patch ?? { categoryMix: s.categoryMix, admissionSeasonBoost: s.admissionSeasonBoost, admissionSeasonMonths: s.admissionSeasonMonths, autoAdjustMix: s.autoAdjustMix, generateAheadHours: s.generateAheadHours, planAheadDays: s.planAheadDays, missedGraceMinutes: s.missedGraceMinutes, maxPublishAttempts: s.maxPublishAttempts, defaultLanguageMix: s.defaultLanguageMix, maxHashtags: s.maxHashtags, requireApprovalForAdmissions: s.requireApprovalForAdmissions, visualSource: s.visualSource ?? "stock_first", defaultLinkUrl: s.defaultLinkUrl || null };
     setS(await api.put("/api/settings", body));
   }, "Settings saved");
   const num = (k: string, label: string, hint?: string, min = 0, max = 10000) => <Field label={label} hint={hint}><input type="number" min={min} max={max} className="input" value={s[k]} onChange={(e) => setS({ ...s, [k]: +e.target.value })} /></Field>;
@@ -69,6 +69,10 @@ function General() {
             <Field label="Max hashtags on Facebook"><input type="number" min={0} max={10} className="input" value={s.maxHashtags.FACEBOOK} onChange={(e) => setS({ ...s, maxHashtags: { ...s.maxHashtags, FACEBOOK: +e.target.value } })} /></Field>
             <Field label="Max hashtags on Instagram"><input type="number" min={0} max={30} className="input" value={s.maxHashtags.INSTAGRAM} onChange={(e) => setS({ ...s, maxHashtags: { ...s.maxHashtags, INSTAGRAM: +e.target.value } })} /></Field>
           </div>
+          <div className="mt-3"><Field label="Pictures when no school photo matches" hint="Approved real school photos are always used first. Stock and AI pictures are labelled on the creative."><select className="input" data-testid="visual-source" value={s.visualSource ?? "stock_first"} onChange={(e) => setS({ ...s, visualSource: e.target.value })}>
+            <option value="stock_first">Real stock photos & video first (Pexels/Pixabay), then AI images</option>
+            <option value="ai_first">AI images first (Cloudflare FLUX), then stock photos</option>
+          </select></Field></div>
         </Card>
         <Card title="Scheduling engine">
           <div className="grid grid-cols-2 gap-3">
@@ -104,8 +108,8 @@ function Providers() {
   const [edit, setEdit] = useState<any>(null);
   const { can } = useAuth();
   const { busy, run } = useAction();
-  const caps = ["text", "image", "video", "voice"];
-  const CAP_LABEL: Record<string, string> = { text: "Text (captions, strategy, research)", image: "Images", video: "Video / Reels", voice: "Voiceover" };
+  const caps = ["text", "image", "video", "voice", "stock"];
+  const CAP_LABEL: Record<string, string> = { text: "Text (captions, strategy, research)", image: "Images", video: "Video / Reels", voice: "Voiceover", stock: "Stock photos & video (real footage, free licence)" };
   return (
     <div className="space-y-5">
       <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">Providers are tried in priority order (lowest number first). A paid provider is never used unless “Allow paid usage” is ticked, and stops at its monthly cost limit. When a free quota runs out the next provider is used; if none is left you get an alert. Built-in providers are free and work offline. API keys are encrypted and never shown again.</div>
