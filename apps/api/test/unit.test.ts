@@ -135,3 +135,13 @@ describe("design variety and Indian context", async () => {
     for (let i = 0; i < 30; i++) expect(["classic", "top", "panel"]).not.toContain(pickLook(i, ["classic", "top", "panel"]).layout);
   });
 });
+
+describe("stock relevance", async () => {
+  const { looksIndian } = await import("../src/ai/providers/stock.js");
+  it("needs a subject word from the query and real photography", () => {
+    expect(looksIndian("Indian flag, India, flag, tricolor, temple, sunset", "indian children dance")).toBe(false);
+    expect(looksIndian("Shiva, Hindu deity, meditation, Indian mythology, digital art", "indian school children")).toBe(false);
+    expect(looksIndian("baby, cute, portrait, child, indian, boy, kid", "indian mother child")).toBe(true);
+    expect(looksIndian("india, kids, playing, cricket, street", "indian children playing")).toBe(true);
+  });
+});

@@ -36,9 +36,21 @@ async function download(provider: string, url: string): Promise<{ data: Buffer; 
  */
 const INDIAN = /\b(india|indian|hindu|hindi|desi|bihar|bihari|patna|gaya|delhi|mumbai|kolkata|varanasi|banaras|lucknow|jaipur|rajasthan|kerala|punjab|bengal|gujarat|odisha|assam|saree|sari|kurta|salwar|dupatta|rangoli|diwali|deepavali|holi|diya|chhath|bindi|turban|ganga|ganges)\b/i;
 const NOT_INDIAN = /\b(chin(a|ese)|japan(ese)?|korea(n)?|vietnam(ese)?|thai(land)?|philippin\w*|indonesia\w*|malaysia\w*|east asian|ballet|ballerina|christmas|santa|snow|winter coat|african|africa|europe(an)?|america(n)?|caucasian|hijab|mosque|church)\b/i;
-export function looksIndian(text: string | undefined): boolean {
+const NOT_PHOTO = /\b(digital art|illustration|animation|animated|3d|render(ing)?|cartoon|vector|ai generated|generative|anime|clipart|statue|deity|god|goddess|mythology|flag)\b/i;
+const STOP = new Set(["indian", "india", "the", "and", "with", "for", "of", "a", "in"]);
+
+/**
+ * True when tags/description show an Indian setting, real photography (not digital art, deities or flags),
+ * and — when a query is given — at least one of the query's subject words (so "indian children dance" can't
+ * return an Indian flag). Words are compared by stem: "children" matches "child", "playing" matches "play".
+ */
+export function looksIndian(text: string | undefined, query?: string): boolean {
   if (!text) return false;
-  return INDIAN.test(text) && !NOT_INDIAN.test(text);
+  if (!INDIAN.test(text) || NOT_INDIAN.test(text) || NOT_PHOTO.test(text)) return false;
+  if (!query) return true;
+  const tagWords = text.toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  const stems = query.toLowerCase().split(/[^a-z]+/).filter((w) => w && !STOP.has(w)).map((w) => w.slice(0, Math.max(4, w.length - 3)));
+  return !stems.length || stems.some((st) => tagWords.some((t) => t.startsWith(st)));
 }
 /** Pexels has no tags on videos; the page URL slug ("/video/indian-girl-writing-123/") carries the title. */
 function slug(url: string): string {
@@ -66,7 +78,7 @@ export const pexelsProvider: StockProvider = {
     if (req.kind === "photo") {
       q.set("size", "large");
       const r = await cached(`pexels:p:${q}`, () => httpJson<{ photos: PexelsPhoto[] }>("pexels", `${base}/v1/search?${q}`, { headers }));
-      const photo = pick(r.photos.filter((p) => !exclude.has(`pexels:${p.id}`) && Math.min(p.width, p.height) >= 1080 && (!req.indianOnly || looksIndian(`${p.alt ?? ""} ${slug(p.url)}`))), req.seed);
+      const photo = pick(r.photos.filter((p) => !exclude.has(`pexels:${p.id}`) && Math.min(p.width, p.height) >= 1080 && (!req.indianOnly || looksIndian(`${p.alt ?? ""} ${slug(p.url)}`, req.query))), req.seed);
       if (!photo) throw new ProviderError("pexels", `No unused photo for "${req.query}"`, false);
       const file = await download("pexels", photo.src.large2x || photo.src.original);
       return { ...file, model: "pexels-photo", costUsd: 0, externalId: `pexels:${photo.id}`, source: "pexels", author: photo.photographer, sourceUrl: photo.url, license: "Pexels License (free for commercial use)", width: photo.width, height: photo.height };
@@ -75,7 +87,7 @@ export const pexelsProvider: StockProvider = {
     const r = await cached(`pexels:v:${q}`, () => httpJson<{ videos: PexelsVideo[] }>("pexels", `${base}/videos/search?${q}`, { headers }));
     const want = req.orientation === "portrait";
     const usable = r.videos
-      .filter((v) => !exclude.has(`pexels:${v.id}`) && v.duration >= (req.minDurationSec ?? 3) && v.duration <= 90 && (!req.indianOnly || looksIndian(slug(v.url))))
+      .filter((v) => !exclude.has(`pexels:${v.id}`) && v.duration >= (req.minDurationSec ?? 3) && v.duration <= 90 && (!req.indianOnly || looksIndian(slug(v.url), req.query)))
       .map((v) => {
         const files = v.video_files.filter((f) => f.file_type === "video/mp4" && f.width && f.height && (want ? f.height! > f.width! : true) && Math.min(f.width!, f.height!) >= 720);
         // Smallest file that is still at least 1080 on the short side (or the largest available below that).
@@ -105,14 +117,14 @@ export const pixabayProvider: StockProvider = {
       q.set("orientation", req.orientation === "portrait" ? "vertical" : req.orientation === "landscape" ? "horizontal" : "all");
       q.set("min_width", "1080");
       const r = await cached(`pixabay:p:${q}`, () => httpJson<{ hits: PixabayImage[] }>("pixabay", `${base}/api/?${q}`));
-      const img = pick(r.hits.filter((h) => !exclude.has(`pixabay:${h.id}`) && (!req.indianOnly || looksIndian(`${h.tags ?? ""} ${slug(h.pageURL)}`))), req.seed);
+      const img = pick(r.hits.filter((h) => !exclude.has(`pixabay:${h.id}`) && (!req.indianOnly || looksIndian(`${h.tags ?? ""} ${slug(h.pageURL)}`, req.query))), req.seed);
       if (!img) throw new ProviderError("pixabay", `No unused photo for "${req.query}"`, false);
       const file = await download("pixabay", img.largeImageURL);
       return { ...file, model: "pixabay-photo", costUsd: 0, externalId: `pixabay:${img.id}`, source: "pixabay", author: img.user, sourceUrl: img.pageURL, license: "Pixabay Content License (free for commercial use)", width: img.imageWidth, height: img.imageHeight };
     }
     const r = await cached(`pixabay:v:${q}`, () => httpJson<{ hits: PixabayVideo[] }>("pixabay", `${base}/api/videos/?${q}`));
     const usable = r.hits
-      .filter((h) => !exclude.has(`pixabay:${h.id}`) && h.duration >= (req.minDurationSec ?? 3) && h.duration <= 90 && (!req.indianOnly || looksIndian(`${h.tags ?? ""} ${slug(h.pageURL)}`)))
+      .filter((h) => !exclude.has(`pixabay:${h.id}`) && h.duration >= (req.minDurationSec ?? 3) && h.duration <= 90 && (!req.indianOnly || looksIndian(`${h.tags ?? ""} ${slug(h.pageURL)}`, req.query)))
       .map((h) => {
         const portrait = (["large", "medium"] as const).map((k) => h.videos[k]).find((v) => v?.url && v.height > v.width && v.width >= 720);
         // Landscape clips are centre-cropped to 9:16, so they need 4K to stay sharp.
