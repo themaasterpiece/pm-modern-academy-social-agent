@@ -18,7 +18,7 @@ export interface SafetyResult {
 }
 
 const RULES: { rule: string; severity: "block" | "flag"; re: RegExp; message: string; unlessApproved?: "fee" | "discount" | "scholarship" | "result" | "testimonial" | "date" }[] = [
-  { rule: "fees", severity: "block", re: /(₹|\brs\.?\s?\d|\brupees?\b|\bfees?\b|\bफीस\b|\bशुल्क\b|\bper month\b|\bmonthly charges?\b)/i, message: "Mentions fees or prices. Only approved fee wording from an approved admission campaign may be published.", unlessApproved: "fee" },
+  { rule: "fees", severity: "block", re: /(₹\s?\d|\brs\.?\s?\d|\binr\s?\d|\d[\d,]*\s?(\/-|rupees?\b|रुपये)|\b\d[\d,]*\s?(per month|\/month|a month|per year|per annum)\b|\bmonthly charges? (of|is|are)\b|\bfees? (of|is|are|starts?|starting|only|just|from)\s+(₹|rs|inr|\d)|(फीस|शुल्क)\s*(₹|\d))/i, message: "Mentions fee amounts or prices. Only approved fee wording from an approved admission campaign may be published.", unlessApproved: "fee" },
   { rule: "discount", severity: "block", re: /(\bdiscount\b|\b\d{1,2}\s?% off\b|\bfree admission\b|\bno admission fee\b|\bछूट\b|\bconcession\b|\bwaiver\b)/i, message: "Mentions discounts/waivers. Only approved offers may be published.", unlessApproved: "discount" },
   { rule: "scholarship", severity: "block", re: /(\bscholarships?\b|\bछात्रवृत्ति\b)/i, message: "Mentions scholarships. Only approved scholarship wording may be published.", unlessApproved: "scholarship" },
   { rule: "guarantee", severity: "block", re: /(\bguarantee[ds]?\b|\bassured (admission|seat|results?|selection)\b|\b100%\s*(result|pass|selection|success)\b|\bconfirmed seats?\b|\bगारंटी\b)/i, message: "Makes a guarantee or promise the school has not authorised." },
@@ -39,6 +39,15 @@ const PHONE_RE = /(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g;
 
 function texts(post: Pick<ContentPost, "captionFacebook" | "captionInstagram" | "overlayHeadline" | "overlaySubtext" | "cta" | "hook" | "title">): string {
   return [post.captionFacebook, post.captionInstagram, post.overlayHeadline, post.overlaySubtext, post.cta, post.hook].filter(Boolean).join("\n");
+}
+
+/**
+ * The same text for the AI reviewer, with each part labelled. The Facebook and Instagram captions are two versions
+ * of one message and the picture text repeats the hook on purpose, so the reviewer must not call that repetition.
+ */
+function labelledTexts(post: Pick<ContentPost, "captionFacebook" | "captionInstagram" | "overlayHeadline" | "overlaySubtext" | "cta" | "hook" | "title">): string {
+  const parts: [string, string | null | undefined][] = [["Facebook caption", post.captionFacebook], ["Instagram caption (separate version of the same message)", post.captionInstagram], ["Text on the picture (headline)", post.overlayHeadline], ["Text on the picture (subtext)", post.overlaySubtext], ["Call to action button text", post.cta], ["Hook (first line idea)", post.hook]];
+  return parts.filter(([, v]) => v).map(([k, v]) => `[${k}]\n${v}`).join("\n\n");
 }
 
 function norm(s: string) {
@@ -114,10 +123,14 @@ export async function checkPost(
   const reviewer = ["rules-v1"];
   if (opts.llm && !issues.some((i) => i.severity === "block")) {
     try {
-      const llm = await llmReview(all, post.category);
+      const llm = await llmReview(labelledTexts(post), post.category);
       if (llm) {
         reviewer.push(llm.provider);
-        for (const i of llm.issues) issues.push({ rule: `ai:${i.rule}`, severity: i.severity, message: i.message, excerpt: i.excerpt });
+        for (const i of llm.issues) {
+          // Liberal review: repetition, length and writing-style remarks are never a reason to stop a post.
+          if (i.severity === "flag" && STYLE_ONLY.test(`${i.rule} ${i.message}`)) continue;
+          issues.push({ rule: `ai:${i.rule}`, severity: i.severity, message: i.message, excerpt: i.excerpt });
+        }
       }
     } catch (err) {
       logger.warn({ err: (err as Error).message }, "LLM safety review unavailable; rule-based result used");
@@ -127,6 +140,8 @@ export async function checkPost(
   const status = issues.some((i) => i.severity === "block") ? "blocked" : issues.length ? "flagged" : "passed";
   return { status, issues, checkedAt: new Date().toISOString(), reviewer };
 }
+
+const STYLE_ONLY = /(repet|repeat|duplicat|redundan|identical|similar|same (phrase|sentence|message|wording|text)|spammy|verbose|wordy|lengthy|too long|length|style|phrasing|readab|formatting|punctuation|capitali[sz])/i;
 
 const ReviewSchema = z.object({
   issues: z.array(z.object({ rule: z.string(), severity: z.enum(["block", "flag"]), message: z.string(), excerpt: z.string() })),
@@ -140,7 +155,7 @@ async function llmReview(text: string, category: string) {
     maxTokens: 2000,
     schema: ReviewSchema,
     system:
-      "You are the brand-safety reviewer for a CBSE school's social media in Gaya, Bihar. Flag only real problems. Policy: no unverified academic result claims, no fees/dates/discounts/scholarships unless clearly generic, no promises of admission, no political/religious-controversy content, no competitor comparisons or names, no testimonials, no student personal data, no presenting AI images as real events, no fear-mongering or shaming parents, no medical claims. Use severity 'block' for policy violations, 'flag' for tone/quality concerns (pushy, repetitive, unclear Hindi, spelling mistakes).",
+      "You are the brand-safety reviewer for a CBSE school's social media in Gaya, Bihar. Flag only real problems. Policy: no unverified academic result claims, no fees/dates/discounts/scholarships unless clearly generic, no promises of admission, no political/religious-controversy content, no competitor comparisons or names, no testimonials, no student personal data, no presenting AI images as real events, no fear-mongering or shaming parents, no medical claims. Use severity 'block' for policy violations. Use 'flag' only for something a parent would find wrong or offensive, or Hindi that does not make sense. Be liberal: do NOT flag repetition, the Facebook and Instagram captions saying the same thing (they are two versions of one message), the picture text repeating the caption, the school name or call to action appearing more than once, marketing tone, length, or style. Generic words like 'fees' or 'admissions' without amounts or dates are fine. When in doubt, return no issue.",
     prompt: `Category: ${category}\n\nPost text:\n"""\n${text}\n"""\n\nReturn the list of issues (empty if none).`,
   });
   return res.json ? { provider: res.provider, issues: res.json.issues } : null;

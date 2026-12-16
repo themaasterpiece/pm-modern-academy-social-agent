@@ -216,11 +216,18 @@ describe("content generation pipeline (offline providers)", () => {
 });
 
 describe("safety policy", () => {
+  it("lets a generic mention of fees through (no amount)", async () => {
+    const r = await checkPost({ id: "x", title: "t", category: "PARENT_EDUCATION", format: "IMAGE", platforms: ["FACEBOOK"], overlayHeadline: "Choosing a School Beyond Fees", overlaySubtext: null, cta: null, hashtags: [], admissionCampaignId: null, captionFacebook: "While location and fees matter, ask the right questions about learning.", captionInstagram: "While location and fees matter, ask the right questions about learning." } as never, []);
+    expect(r.issues.filter((i) => i.rule === "fees")).toHaveLength(0);
+  });
+
   const base = { id: "x", title: "t", category: "PARENT_EDUCATION", format: "IMAGE", platforms: ["FACEBOOK"], overlayHeadline: null, overlaySubtext: null, cta: null, hashtags: [], admissionCampaignId: null } as never as Parameters<typeof checkPost>[0];
   const check = (text: string, extra: Partial<Parameters<typeof checkPost>[0]> = {}) => checkPost({ ...base, captionFacebook: text, captionInstagram: text, ...extra }, []);
 
   it.each([
     ["Fees only ₹1200 per month!", "fees"],
+    ["Admission fee is Rs 5000 only", "fees"],
+    ["Just 1,500 per month for quality education", "fees"],
     ["Get 20% off on admission this week", "discount"],
     ["Guaranteed admission for every child", "guarantee"],
     ["Our school had 3 district toppers in CBSE results", "results_claim"],
