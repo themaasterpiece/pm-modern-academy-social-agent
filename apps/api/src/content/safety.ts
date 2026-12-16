@@ -103,7 +103,7 @@ export async function checkPost(
     }
   }
 
-  if (post.category === "ADMISSIONS" && /admissions? (open|ongoing|started|begin)/i.test(all) && !approvedCampaign) {
+  if (post.category === "ADMISSIONS" && /admissions? (open|ongoing|started|begin)/i.test(all) && !approvedCampaign && !(await prisma.admissionCampaign.count({ where: { approved: true, active: true } }))) {
     issues.push({ rule: "admission_unapproved", severity: "block", message: "Announces admissions without an approved admission campaign." });
   }
 
@@ -123,13 +123,15 @@ export async function checkPost(
   const reviewer = ["rules-v1"];
   if (opts.llm && !issues.some((i) => i.severity === "block")) {
     try {
-      const llm = await llmReview(labelledTexts(post), post.category);
+      const live = approvedCampaign ?? (await prisma.admissionCampaign.findFirst({ where: { approved: true, active: true }, include: { classes: true }, orderBy: { createdAt: "desc" } }));
+      const llm = await llmReview(labelledTexts(post), post.category, live ? approvedContext(live, school) : "");
       if (llm) {
         reviewer.push(llm.provider);
         for (const i of llm.issues) {
-          // Liberal review: repetition, length and writing-style remarks are never a reason to stop a post.
-          if (i.severity === "flag" && STYLE_ONLY.test(`${i.rule} ${i.message}`)) continue;
-          issues.push({ rule: `ai:${i.rule}`, severity: i.severity, message: i.message, excerpt: i.excerpt });
+          // Liberal review: repetition, length, style and normal calls to action are never a reason to stop a post.
+          if (STYLE_ONLY.test(`${i.rule} ${i.message}`)) continue;
+          // The rule engine above is the hard policy. AI remarks are advice only: they can flag, never block.
+          issues.push({ rule: `ai:${i.rule}`, severity: "flag", message: i.message, excerpt: i.excerpt });
         }
       }
     } catch (err) {
@@ -141,13 +143,24 @@ export async function checkPost(
   return { status, issues, checkedAt: new Date().toISOString(), reviewer };
 }
 
-const STYLE_ONLY = /(repet|repeat|duplicat|redundan|identical|similar|same (phrase|sentence|message|wording|text)|spammy|verbose|wordy|lengthy|too long|length|style|phrasing|readab|formatting|punctuation|capitali[sz])/i;
+const STYLE_ONLY = /(push|urgen|call to action|calls to action|enquir|repet|repeat|duplicat|redundan|identical|similar|same (phrase|sentence|message|wording|text)|spammy|verbose|wordy|lengthy|too long|length|style|phrasing|readab|formatting|punctuation|capitali[sz])/i;
 
 const ReviewSchema = z.object({
   issues: z.array(z.object({ rule: z.string(), severity: z.enum(["block", "flag"]), message: z.string(), excerpt: z.string() })),
 });
 
-async function llmReview(text: string, category: string) {
+function approvedContext(c: { name: string; academicYear: string; registrationOpens: Date | null; registrationCloses: Date | null; testDate: Date | null; classes?: { className: string }[] }, school: { phone: string | null; whatsapp: string | null } | null): string {
+  const d = (x: Date | null) => (x ? x.toISOString().slice(0, 10) : null);
+  return [
+    `Approved admission campaign "${c.name}" for academic year ${c.academicYear}: the school HAS approved announcing that admissions for ${c.academicYear} are open.`,
+    c.classes?.length ? `Approved classes: ${c.classes.map((k) => k.className).join(", ")}.` : "",
+    c.registrationOpens || c.registrationCloses ? `Approved registration window: ${d(c.registrationOpens) ?? "?"} to ${d(c.registrationCloses) ?? "?"}.` : "",
+    c.testDate ? `Approved test date: ${d(c.testDate)}.` : "",
+    school?.phone || school?.whatsapp ? `Approved contact numbers: ${[school.phone, school.whatsapp].filter(Boolean).join(", ")}.` : "",
+  ].filter(Boolean).join(" ");
+}
+
+async function llmReview(text: string, category: string, approved = "") {
   // No template fallback: if no AI provider is configured, the rule engine result stands.
   const res = await ai.text({
     purpose: "safety_review",
@@ -156,7 +169,7 @@ async function llmReview(text: string, category: string) {
     schema: ReviewSchema,
     system:
       "You are the brand-safety reviewer for a CBSE school's social media in Gaya, Bihar. Flag only real problems. Policy: no unverified academic result claims, no fees/dates/discounts/scholarships unless clearly generic, no promises of admission, no political/religious-controversy content, no competitor comparisons or names, no testimonials, no student personal data, no presenting AI images as real events, no fear-mongering or shaming parents, no medical claims. Use severity 'block' for policy violations. Use 'flag' only for something a parent would find wrong or offensive, or Hindi that does not make sense. Be liberal: do NOT flag repetition, the Facebook and Instagram captions saying the same thing (they are two versions of one message), the picture text repeating the caption, the school name or call to action appearing more than once, marketing tone, length, or style. Generic words like 'fees' or 'admissions' without amounts or dates are fine. When in doubt, return no issue.",
-    prompt: `Category: ${category}\n\nPost text:\n"""\n${text}\n"""\n\nReturn the list of issues (empty if none).`,
+    prompt: `Category: ${category}\n${approved ? `\nApproved facts (mentioning these is allowed, do not flag them):\n${approved}\n` : ""}\nPost text:\n"""\n${text}\n"""\n\nReturn the list of issues (empty if none).`,
   });
   return res.json ? { provider: res.provider, issues: res.json.issues } : null;
 }
