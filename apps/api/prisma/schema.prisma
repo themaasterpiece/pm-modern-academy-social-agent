@@ -28,7 +28,8 @@ model User {
   email        String    @unique
   name         String
   passwordHash String
-  role         Role      @default(VIEWER)
+  role         Role      @default(VIEWER) /// legacy; the role that counts is Membership.role
+  isSuperAdmin Boolean   @default(false)
   active       Boolean   @default(true)
   lastLoginAt  DateTime? @db.Timestamptz(3)
   createdAt    DateTime  @default(now()) @db.Timestamptz(3)
@@ -38,6 +39,7 @@ model User {
   auditLogs     AuditLog[]
   versions      ContentVersion[]
   notifications Notification[]
+  memberships   Membership[]
 }
 
 model Session {
@@ -57,6 +59,7 @@ model Session {
 
 model AuditLog {
   id         String   @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   userId     String?
   user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
   actor      String // "user" | "system" | "ai"
@@ -69,12 +72,15 @@ model AuditLog {
 
   @@index([entityType, entityId])
   @@index([createdAt])
+
+  @@index([organizationId])
 }
 
 // ───────────────────────────── School & brand ─────────────────────────────
 
 model SchoolProfile {
-  id               String   @id @default("school")
+  id               String   @id @default(cuid())
+  organizationId String? @unique /// tenant: set automatically from the request/job context
   name             String
   shortName        String?
   board            String   @default("CBSE")
@@ -108,6 +114,7 @@ model SchoolProfile {
 /// Facts the AI is allowed to state publicly (results, achievements, fees, testimonials...).
 model ApprovedFact {
   id         String    @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   category   String // result | achievement | facility | fee | testimonial | contact | other
   title      String
   statement  String
@@ -118,10 +125,13 @@ model ApprovedFact {
   active     Boolean   @default(true)
   createdAt  DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@index([organizationId])
 }
 
 model BrandKit {
-  id             String   @id @default("brand")
+  id             String   @id @default(cuid())
+  organizationId String? @unique /// tenant: set automatically from the request/job context
   primaryColor   String   @default("#0B3D91")
   secondaryColor String   @default("#F2A900")
   accentColor    String   @default("#C8102E")
@@ -142,11 +152,14 @@ model BrandKit {
 
 model BrandAsset {
   id        String     @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   kind      String // logo | logo_white | watermark | font | pattern | music
   name      String
   mediaId   String
   media     MediaAsset @relation(fields: [mediaId], references: [id], onDelete: Cascade)
   createdAt DateTime   @default(now()) @db.Timestamptz(3)
+
+  @@index([organizationId])
 }
 
 // ───────────────────────────── Social accounts ─────────────────────────────
@@ -167,6 +180,7 @@ enum ConnectionStatus {
 
 model SocialAccount {
   id                 String           @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   platform           Platform
   externalId         String // FB page id / IG user id
   name               String
@@ -187,10 +201,13 @@ model SocialAccount {
   publishingJobs PublishingJob[]
 
   @@unique([platform, externalId])
+
+  @@index([organizationId])
 }
 
 model OAuthToken {
   id              String        @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   socialAccountId String?
   socialAccount   SocialAccount? @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
   kind            String // user_long_lived | page
@@ -203,13 +220,18 @@ model OAuthToken {
   updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
 
   @@index([socialAccountId])
+
+  @@index([organizationId])
 }
 
 model OAuthState {
   state     String   @id
+  organizationId String? /// tenant: set automatically from the request/job context
   userId    String
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([organizationId])
 }
 
 // ───────────────────────────── Content ─────────────────────────────
@@ -248,16 +270,21 @@ enum PostStatus {
 
 model ContentCalendar {
   id        String         @id @default(cuid())
-  month     String         @unique // YYYY-MM (IST)
+  organizationId String? /// tenant: set automatically from the request/job context
+  month     String // YYYY-MM (IST)
   strategy  Json? // mix used, focus themes, rationale
   summary   String?
   createdAt DateTime       @default(now()) @db.Timestamptz(3)
   updatedAt DateTime       @updatedAt @db.Timestamptz(3)
   slots     CalendarSlot[]
+
+  @@index([organizationId])
+  @@unique([organizationId, month])
 }
 
 model CalendarSlot {
   id         String          @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   calendarId String
   calendar   ContentCalendar @relation(fields: [calendarId], references: [id], onDelete: Cascade)
   slotAt     DateTime        @db.Timestamptz(3)
@@ -272,12 +299,15 @@ model CalendarSlot {
   post       ContentPost?    @relation(fields: [postId], references: [id], onDelete: SetNull)
   createdAt  DateTime        @default(now()) @db.Timestamptz(3)
 
-  @@unique([slotAt, format])
+  @@unique([organizationId, slotAt, format])
   @@index([slotAt])
+
+  @@index([organizationId])
 }
 
 model PostingRule {
   id          String       @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   name        String
   enabled     Boolean      @default(true)
   daysOfWeek  Int[] // 1=Mon … 7=Sun (ISO)
@@ -292,10 +322,13 @@ model PostingRule {
   priority    Int          @default(0)
   createdAt   DateTime     @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime     @updatedAt @db.Timestamptz(3)
+
+  @@index([organizationId])
 }
 
 model ContentPost {
   id              String          @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   title           String
   category        ContentCategory
   format          PostFormat
@@ -341,6 +374,8 @@ model ContentPost {
   @@index([status, scheduledAt])
   @@index([category])
   @@index([contentHash])
+
+  @@index([organizationId])
 }
 
 model ContentVersion {
@@ -382,6 +417,7 @@ enum MediaOrigin {
 
 model MediaAsset {
   id              String      @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   origin          MediaOrigin
   kind            String // image | video | audio | font
   mimeType        String
@@ -412,6 +448,8 @@ model MediaAsset {
 
   @@index([origin])
   @@index([sha256])
+
+  @@index([organizationId])
 }
 
 model PostMedia {
@@ -436,6 +474,7 @@ enum JobStatus {
 
 model GenerationJob {
   id          String    @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   type        String // post | image | video | caption | calendar | research | review
   postId      String?
   status      JobStatus @default(PENDING)
@@ -452,6 +491,8 @@ model GenerationJob {
 
   @@index([status, createdAt])
   @@index([postId])
+
+  @@index([organizationId])
 }
 
 // ───────────────────────────── Publishing ─────────────────────────────
@@ -470,6 +511,7 @@ enum PublishStatus {
 
 model PublishingJob {
   id              String        @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   postId          String
   post            ContentPost   @relation(fields: [postId], references: [id], onDelete: Cascade)
   platform        Platform
@@ -497,6 +539,8 @@ model PublishingJob {
   @@unique([platform, externalId])
   @@index([status, runAt])
   @@index([postId])
+
+  @@index([organizationId])
 }
 
 model PublishingAttempt {
@@ -521,7 +565,8 @@ model PublishingAttempt {
 
 model Competitor {
   id              String   @id @default(cuid())
-  name            String   @unique
+  organizationId String? /// tenant: set automatically from the request/job context
+  name            String
   locality        String?
   address         String?
   distanceKm      Float?
@@ -553,6 +598,9 @@ model Competitor {
   updatedAt       DateTime @updatedAt @db.Timestamptz(3)
 
   observations CompetitorObservation[]
+
+  @@index([organizationId])
+  @@unique([organizationId, name])
 }
 
 model CompetitorObservation {
@@ -573,6 +621,7 @@ model CompetitorObservation {
 
 model AnalyticsSnapshot {
   id            String    @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   scope         String // post | account
   period        String // daily | monthly | lifetime
   periodStart   DateTime  @db.Date
@@ -599,10 +648,13 @@ model AnalyticsSnapshot {
 
   @@unique([scope, period, periodStart, platform, externalId])
   @@index([postId])
+
+  @@index([organizationId])
 }
 
 model StrategyInsight {
   id          String   @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   weekStart   DateTime @db.Date
   kind        String // hooks | visuals | categories | times | ctas | reels | summary
   findings    Json
@@ -610,12 +662,15 @@ model StrategyInsight {
   applied     Boolean  @default(false)
   createdAt   DateTime @default(now()) @db.Timestamptz(3)
 
-  @@unique([weekStart, kind])
+  @@unique([organizationId, weekStart, kind])
+
+  @@index([organizationId])
 }
 
 model Hashtag {
   id         String   @id @default(cuid())
-  tag        String   @unique // without '#'
+  organizationId String? /// tenant: set automatically from the request/job context
+  tag        String // without '#'
   group      String // brand | local | education | admissions | seasonal | parenting | event
   categories ContentCategory[]
   language   String   @default("en")
@@ -625,12 +680,16 @@ model Hashtag {
   lastUsedAt DateTime? @db.Timestamptz(3)
   avgEngagement Float?
   createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([organizationId])
+  @@unique([organizationId, tag])
 }
 
 // ───────────────────────────── Campaigns & admissions ─────────────────────────────
 
 model Campaign {
   id          String    @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   name        String
   kind        String // festival | event | awareness | admissions | custom
   description String?
@@ -644,10 +703,13 @@ model Campaign {
   updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
 
   posts ContentPost[]
+
+  @@index([organizationId])
 }
 
 model AdmissionCampaign {
   id               String   @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   name             String
   academicYear     String // 2027-28
   segment          String // nursery | primary | middle | secondary | class11 | all
@@ -671,6 +733,8 @@ model AdmissionCampaign {
 
   classes AdmissionClass[]
   posts   ContentPost[]
+
+  @@index([organizationId])
 }
 
 model AdmissionClass {
@@ -687,6 +751,7 @@ model AdmissionClass {
 
 model Enquiry {
   id          String    @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   receivedAt  DateTime  @default(now()) @db.Timestamptz(3)
   source      String // whatsapp | phone | website | walk_in | facebook | instagram | other
   channelRef  String?
@@ -704,10 +769,13 @@ model Enquiry {
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([receivedAt])
+
+  @@index([organizationId])
 }
 
 model TrackedLink {
   id        String      @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   code      String      @unique
   target    String
   postId    String?
@@ -717,6 +785,8 @@ model TrackedLink {
   createdAt DateTime    @default(now()) @db.Timestamptz(3)
 
   clickLog LinkClick[]
+
+  @@index([organizationId])
 }
 
 model LinkClick {
@@ -748,16 +818,20 @@ model AutomationRule {
 
 model NotificationChannel {
   id        String   @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   kind      String // email | whatsapp | in_app
   target    String // email address / phone
   label     String? // who this is, e.g. "Principal"
   events    String[] // daily_summary, publish_failed, token_expiry, ai_failure, competitor_report, weekly_report, enquiry_trends, monthly_strategy
   enabled   Boolean  @default(true)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([organizationId])
 }
 
 model Notification {
   id        String    @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   userId    String?
   user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
   event     String
@@ -767,14 +841,18 @@ model Notification {
   data      Json?
   readAt    DateTime? @db.Timestamptz(3)
   deliveredChannels Json? // [{kind,target,status,error}]
-  dedupeKey String?   @unique
+  dedupeKey String?
   createdAt DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([createdAt])
+
+  @@index([organizationId])
+  @@unique([organizationId, dedupeKey])
 }
 
 model AiProviderConfig {
   id              String   @id @default(cuid())
+  organizationId String? /// null = platform-wide (super admin) keys
   capability      String // text | image | video | voice
   provider        String // anthropic | gemini | cloudflare | openai_compat | pollinations | replicate | elevenlabs | google_tts | template | local_render | local_ffmpeg | silent
   label           String
@@ -794,11 +872,14 @@ model AiProviderConfig {
 
   usage AiUsage[]
 
-  @@unique([capability, provider, label])
+  @@unique([organizationId, capability, provider, label])
+
+  @@index([organizationId])
 }
 
 model AiUsage {
   id         String           @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
   providerId String?
   provider   AiProviderConfig? @relation(fields: [providerId], references: [id], onDelete: SetNull)
   capability String
@@ -815,6 +896,8 @@ model AiUsage {
 
   @@index([providerId, createdAt])
   @@index([createdAt])
+
+  @@index([organizationId])
 }
 
 model SystemSetting {
@@ -822,4 +905,51 @@ model SystemSetting {
   value     Json
   updatedBy String?
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
+}
+
+// ───────────────────────────── Organizations (multi-tenant) ─────────────────────────────
+
+model Organization {
+  id           String   @id @default(cuid())
+  slug         String   @unique // URL path: /<slug>/...
+  name         String
+  status       String   @default("active") // active | suspended
+  isDefault    Boolean  @default(false) // the first organization (PM Modern Academy); legacy URLs go here
+  /// Daily AI calls allowed on the platform's shared keys (null = no cap). An organization's own keys are not capped.
+  aiDailyLimit Int?     @default(200)
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  memberships Membership[]
+  invites     Invite[]
+}
+
+model Membership {
+  id             String       @id @default(cuid())
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  role           Role         @default(VIEWER)
+  active         Boolean      @default(true)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+
+  @@unique([userId, organizationId])
+  @@index([organizationId])
+}
+
+/// One-time link the super admin sends to an organization's first admin (or an admin sends to staff).
+model Invite {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  tokenHash      String       @unique
+  email          String?
+  role           Role         @default(OWNER)
+  expiresAt      DateTime     @db.Timestamptz(3)
+  usedAt         DateTime?    @db.Timestamptz(3)
+  createdBy      String?
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+
+  @@index([organizationId])
 }

@@ -67,7 +67,7 @@ export async function checkPost(
     post.admissionCampaignId ? prisma.admissionCampaign.findUnique({ where: { id: post.admissionCampaignId } }) : null,
     prisma.approvedFact.findMany({ where: { active: true } }),
     prisma.competitor.findMany({ select: { name: true } }),
-    prisma.schoolProfile.findUnique({ where: { id: "school" } }),
+    prisma.schoolProfile.findFirst(),
   ]);
   const approvedCampaign = campaign && campaign.approved && campaign.active ? campaign : null;
   const factText = (cat: string) => facts.filter((f) => f.category === cat).map((f) => norm(f.statement));

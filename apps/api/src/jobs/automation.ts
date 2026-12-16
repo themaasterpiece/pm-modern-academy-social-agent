@@ -1,4 +1,5 @@
-import { prisma } from "../lib/db.js";
+import { prisma, prismaBase } from "../lib/db.js";
+import { withOrg } from "../lib/tenant.js";
 import { logger } from "../lib/logger.js";
 import { getSettings } from "../lib/settings.js";
 import { planAhead, monthlyStrategy } from "../content/planner.js";
@@ -60,9 +61,33 @@ export const TASKS: Record<string, (data?: Record<string, unknown>) => Promise<u
   },
 };
 
+/** Platform-wide tasks run once; every other task runs once per active organization (or just the one that asked). */
+const GLOBAL_TASKS = new Set(["cleanup"]);
+
 export async function runTask(key: string, data?: Record<string, unknown>) {
+  if (!TASKS[key]) throw new Error(`Unknown task ${key}`);
+  if (GLOBAL_TASKS.has(key)) return runTaskOnce(key, data);
+  const only = typeof data?.orgId === "string" ? data.orgId : null;
+  const orgs = await prismaBase.organization.findMany({ where: { status: "active", ...(only ? { id: only } : {}) }, select: { id: true, slug: true }, orderBy: { createdAt: "asc" } });
+  const results: Record<string, unknown> = {};
+  let firstError: unknown = null;
+  for (const o of orgs) {
+    try {
+      results[o.slug] = await withOrg(o.id, () => TASKS[key](data));
+    } catch (err) {
+      firstError ??= err;
+      results[o.slug] = { error: (err as Error).message };
+      logger.error({ task: key, org: o.slug, err: (err as Error).message }, "task failed for organization");
+    }
+  }
+  const ok = !firstError;
+  await prisma.automationRule.updateMany({ where: { key }, data: { lastRunAt: new Date(), lastStatus: ok ? "ok" : "error", lastMessage: JSON.stringify(results).slice(0, 500) } });
+  if (firstError && orgs.length === 1) throw firstError;
+  return results;
+}
+
+async function runTaskOnce(key: string, data?: Record<string, unknown>) {
   const fn = TASKS[key];
-  if (!fn) throw new Error(`Unknown task ${key}`);
   const started = Date.now();
   try {
     const result = await fn(data);

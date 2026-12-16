@@ -25,8 +25,8 @@ function noteSvg(template: TemplateName, size: Size, data: TemplateData, brand: 
 
 export async function loadBrandContext(): Promise<BrandContext & { logo?: Buffer }> {
   const [brand, school] = await Promise.all([
-    prisma.brandKit.findUnique({ where: { id: "brand" } }),
-    prisma.schoolProfile.findUnique({ where: { id: "school" } }),
+    prisma.brandKit.findFirst(),
+    prisma.schoolProfile.findFirst(),
   ]);
   let logo: Buffer | undefined;
   if (brand?.logoAssetId) {

@@ -19,10 +19,17 @@ export async function authRoutes(app: FastifyInstance) {
       await audit({ action: "auth.login_failed", details: { email: body.email }, ip: req.ip });
       throw new AppError(401, "invalid_credentials", "Incorrect email or password");
     }
+    // The account must belong to the organization whose sign-in page this is (the super admin may enter any).
+    const m = req.org ? await prisma.membership.findUnique({ where: { userId_organizationId: { userId: user.id, organizationId: req.org.id } } }) : null;
+    const role = m?.active ? m.role : user.isSuperAdmin ? "OWNER" : null;
+    if (!role) {
+      await audit({ action: "auth.login_wrong_org", details: { email: body.email, org: req.org?.slug }, ip: req.ip });
+      throw new AppError(403, "not_a_member", `This account is not part of ${req.org?.name ?? "this organization"}. Use your own organization's sign-in link.`);
+    }
     const { csrfToken } = await createSession(req, reply, user);
     await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     await audit({ userId: user.id, action: "auth.login", ip: req.ip });
-    return { user: { id: user.id, email: user.email, name: user.name, role: user.role }, csrfToken, permissions: ROLE_PERMISSIONS[user.role] };
+    return { user: { id: user.id, email: user.email, name: user.name, role, isSuperAdmin: user.isSuperAdmin }, org: orgDto(req.org), csrfToken, permissions: ROLE_PERMISSIONS[role] };
   });
 
   app.post("/logout", async (req, reply) => {
@@ -34,7 +41,10 @@ export async function authRoutes(app: FastifyInstance) {
   app.get("/me", async (req) => {
     if (!req.user) throw new AppError(401, "unauthenticated", "Please sign in");
     const u = req.user;
-    return { user: { id: u.id, email: u.email, name: u.name, role: u.role }, csrfToken: req.csrfToken, permissions: ROLE_PERMISSIONS[u.role] };
+    const orgs = u.isSuperAdmin
+      ? await prisma.organization.findMany({ orderBy: { createdAt: "asc" }, select: { slug: true, name: true } })
+      : (await prisma.membership.findMany({ where: { userId: u.id, active: true }, include: { organization: { select: { slug: true, name: true } } } })).map((m) => m.organization);
+    return { user: { id: u.id, email: u.email, name: u.name, role: u.role, isSuperAdmin: u.isSuperAdmin }, org: orgDto(req.org), orgs, csrfToken: req.csrfToken, permissions: ROLE_PERMISSIONS[u.role] };
   });
 
   app.post("/password", { preHandler: requireAuth(undefined, { uploader: true }) }, async (req) => {
@@ -47,4 +57,8 @@ export async function authRoutes(app: FastifyInstance) {
     await audit({ userId: req.user!.id, action: "auth.password_changed", ip: req.ip });
     return { ok: true };
   });
+}
+
+function orgDto(o?: { id: string; slug: string; name: string; status: string } | null) {
+  return o ? { id: o.id, slug: o.slug, name: o.name, status: o.status } : null;
 }

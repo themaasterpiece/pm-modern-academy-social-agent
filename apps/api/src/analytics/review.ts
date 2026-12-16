@@ -5,6 +5,7 @@ import { getSettings, updateSettings, type CategoryMix } from "../lib/settings.j
 import { istNow, toIst } from "../lib/time.js";
 import { notify } from "../notify/index.js";
 import { latestPostMetrics } from "./ingest.js";
+import { currentOrgId } from "../lib/tenant.js";
 
 interface Group { key: string; posts: number; avgEngagement: number; avgReach: number; enquiries: number }
 
@@ -119,7 +120,7 @@ export async function weeklyReview(now = new Date()) {
 
   const weekDate = new Date(weekStart);
   await prisma.strategyInsight.upsert({
-    where: { weekStart_kind: { weekStart: weekDate, kind: "summary" } },
+    where: { organizationId_weekStart_kind: { organizationId: currentOrgId(), weekStart: weekDate, kind: "summary" } },
     create: { weekStart: weekDate, kind: "summary", findings: { text, ...findings } as object, recommendations: { newMix, ai: aiNotes } as object, applied: !!newMix },
     update: { findings: { text, ...findings } as object, recommendations: { newMix, ai: aiNotes } as object, applied: !!newMix },
   });

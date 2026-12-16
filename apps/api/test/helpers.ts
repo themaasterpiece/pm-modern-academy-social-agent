@@ -33,31 +33,32 @@ export async function stopApp() {
   app = null;
 }
 
-export interface Session { cookie: string; csrf: string; userId: string }
+export interface Session { cookie: string; csrf: string; userId: string; org?: string }
 
-export async function login(email = "owner@test.local", password = "Owner!Pass2026"): Promise<Session> {
-  const res = await app!.inject({ method: "POST", url: "/api/auth/login", payload: { email, password } });
+export async function login(email = "owner@test.local", password = "Owner!Pass2026", org?: string): Promise<Session> {
+  const res = await app!.inject({ method: "POST", url: "/api/auth/login", payload: { email, password }, headers: org ? { "x-org": org } : {} });
   if (res.statusCode !== 200) throw new Error(`login failed: ${res.statusCode} ${res.body}`);
   const cookie = res.cookies.map((c) => `${c.name}=${c.value}`).join("; ");
   const body = res.json();
-  return { cookie, csrf: body.csrfToken, userId: body.user.id };
+  return { cookie, csrf: body.csrfToken, userId: body.user.id, org };
 }
 
 const sessions = new Map<string, Session>();
 
 /** Creates (or reuses) a user and its session. Sessions are cached so tests stay under the login rate limit. */
-export async function createUser(role: Role, email = `${role.toLowerCase()}@test.local`, password = "Role!Pass2026x") {
-  const cached = sessions.get(email);
+export async function createUser(role: Role, email = `${role.toLowerCase()}@test.local`, password = "Role!Pass2026x", orgId = "org_default", orgSlug?: string) {
+  const cached = sessions.get(`${orgId}:${email}`);
   if (cached) return cached;
-  await prisma.user.upsert({ where: { email }, create: { email, name: role, role, passwordHash: await hashPassword(password) }, update: { role } });
-  const s = await login(email, password);
-  sessions.set(email, s);
+  const u = await prisma.user.upsert({ where: { email }, create: { email, name: role, role, passwordHash: await hashPassword(password) }, update: { role } });
+  await prisma.membership.upsert({ where: { userId_organizationId: { userId: u.id, organizationId: orgId } }, create: { userId: u.id, organizationId: orgId, role }, update: { role } });
+  const s = await login(email, password, orgSlug);
+  sessions.set(`${orgId}:${email}`, s);
   return s;
 }
 
 export function api(s: Session) {
   const call = (method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, payload?: unknown, opts: { csrf?: boolean } = {}) =>
-    app!.inject({ method, url, payload: payload as object | undefined, headers: { cookie: s.cookie, ...(opts.csrf === false ? {} : { "x-csrf-token": s.csrf }) } });
+    app!.inject({ method, url, payload: payload as object | undefined, headers: { cookie: s.cookie, ...(s.org ? { "x-org": s.org } : {}), ...(opts.csrf === false ? {} : { "x-csrf-token": s.csrf }) } });
   return {
     get: (url: string) => call("GET", url),
     post: (url: string, body: unknown = {}, opts?: { csrf?: boolean }) => call("POST", url, body, opts),

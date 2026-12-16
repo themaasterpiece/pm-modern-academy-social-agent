@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { prisma } from "../lib/db.js";
+import { prisma, prismaBase } from "../lib/db.js";
+import { DEFAULT_ORG_ID, withOrg } from "../lib/tenant.js";
 import { audit } from "../lib/audit.js";
 import { requireAuth } from "../auth/session.js";
 import { badRequest, notFound, AppError } from "../lib/errors.js";
@@ -124,22 +125,33 @@ export async function admissionRoutes(app: FastifyInstance) {
 export async function publicAdmissionRoutes(app: FastifyInstance) {
   app.get("/r/:code", async (req, reply) => {
     const { code } = parse(z.object({ code: z.string().max(20) }), req.params);
-    const link = await prisma.trackedLink.findUnique({ where: { code } });
+    // Public link: find it across organizations, then record the click as its own organization.
+    const link = await prismaBase.trackedLink.findUnique({ where: { code } });
     if (!link) throw notFound("Link");
+    await withOrg(link.organizationId ?? DEFAULT_ORG_ID, async () => {
     await prisma.trackedLink.update({ where: { id: link.id }, data: { clicks: { increment: 1 } } });
     await prisma.linkClick.create({ data: { linkId: link.id, referrer: (req.headers.referer ?? "").slice(0, 300) || null, uaHash: sha256(`${req.headers["user-agent"] ?? ""}|${req.ip}`).slice(0, 16) } });
+    });
     return reply.redirect(link.target, 302);
   });
 
   app.post("/api/public/enquiry", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (req) => {
-    const settings = await getSettings();
+    // Each organization has its own webhook token; the token says which organization the enquiry is for.
     const token = req.headers["x-webhook-token"];
-    if (!settings.enquiryWebhookToken || typeof token !== "string" || !safeEqual(token, settings.enquiryWebhookToken)) throw new AppError(401, "unauthorised", "Invalid webhook token");
+    if (typeof token !== "string" || !token) throw new AppError(401, "unauthorised", "Invalid webhook token");
+    let orgId: string | null = null;
+    for (const o of await prismaBase.organization.findMany({ where: { status: "active" }, select: { id: true } })) {
+      const t = await withOrg(o.id, async () => (await getSettings()).enquiryWebhookToken);
+      if (t && safeEqual(token, t)) { orgId = o.id; break; }
+    }
+    if (!orgId) throw new AppError(401, "unauthorised", "Invalid webhook token");
+    return withOrg(orgId, async () => {
     // A full phone number may be sent by a website form; only its last 4 digits are ever stored.
     const b = parse(z.object({ parentName: z.string().max(100).optional(), phone: z.string().max(30).optional(), phoneLast4: z.string().regex(/^\d{4}$/).optional(), classInterest: z.string().max(40).optional(), ref: z.string().max(20).optional(), notes: z.string().max(1000).optional(), source: z.string().max(30).optional() }), req.body);
     const last4 = b.phoneLast4 ?? (b.phone ? b.phone.replace(/\D/g, "").slice(-4) : "");
     const link = b.ref ? await prisma.trackedLink.findUnique({ where: { code: b.ref } }) : null;
     const e = await prisma.enquiry.create({ data: { source: "website", parentName: b.parentName, phoneMasked: last4.length === 4 ? `••••••${last4}` : null, classInterest: b.classInterest, trackedLinkCode: b.ref, postId: link?.postId, notes: b.notes } });
     return { ok: true, id: e.id };
+    });
   });
 }

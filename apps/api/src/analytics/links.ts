@@ -5,7 +5,7 @@ import type { ContentPost, Platform } from "../generated/prisma/client.js";
 
 /** Creates (once) a tracked short link per post+platform so website clicks and enquiries can be attributed. */
 export async function trackedLink(post: ContentPost, platform: Platform): Promise<string | null> {
-  const school = await prisma.schoolProfile.findUnique({ where: { id: "school" } });
+  const school = await prisma.schoolProfile.findFirst();
   const target = post.ctaLink || school?.website;
   if (!target) return null;
   let link = await prisma.trackedLink.findFirst({ where: { postId: post.id, platform, NOT: { target: { startsWith: "https://wa.me/" } } } });
@@ -31,7 +31,7 @@ export function whatsappUrl(number: string | null | undefined, text = "Hi"): str
 
 /** Tracked short link to the school's WhatsApp chat, so chats started from a post are counted. */
 export async function trackedWhatsappLink(post: ContentPost, platform: Platform): Promise<string | null> {
-  const school = await prisma.schoolProfile.findUnique({ where: { id: "school" } });
+  const school = await prisma.schoolProfile.findFirst();
   const target = whatsappUrl(school?.whatsapp);
   if (!target) return null;
   let link = await prisma.trackedLink.findFirst({ where: { postId: post.id, platform, target } });
@@ -44,7 +44,7 @@ export async function trackedWhatsappLink(post: ContentPost, platform: Platform)
  * Instagram captions can't hold clickable links, so they get the WhatsApp number as text instead.
  */
 export async function trackedCaption(post: ContentPost, platform: Platform, caption: string): Promise<string> {
-  const school = await prisma.schoolProfile.findUnique({ where: { id: "school" } });
+  const school = await prisma.schoolProfile.findFirst();
   if (platform !== "FACEBOOK") {
     const wa = school?.whatsapp && whatsappUrl(school.whatsapp) ? `\n💬 WhatsApp us: ${school.whatsapp}` : "";
     return wa && !caption.includes(school!.whatsapp!) ? `${caption}${wa}` : caption;

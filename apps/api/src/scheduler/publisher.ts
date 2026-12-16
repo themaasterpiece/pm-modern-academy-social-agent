@@ -1,4 +1,5 @@
-import { prisma } from "../lib/db.js";
+import { prisma, prismaBase } from "../lib/db.js";
+import { currentOrgId, DEFAULT_ORG_ID, hasOrgContext, withOrg } from "../lib/tenant.js";
 import { logger } from "../lib/logger.js";
 import { getSettings } from "../lib/settings.js";
 import { audit } from "../lib/audit.js";
@@ -47,7 +48,16 @@ async function refreshPostStatus(postId: string) {
  * the job is claimed with a conditional update and a lease, and a stored externalId/containerId
  * makes a retry resume instead of posting twice.
  */
+/** Publishes as the organization that owns the job (queue messages carry only the job id). */
 export async function processJob(jobId: string): Promise<ProcessOutcome> {
+  const owner = await prismaBase.publishingJob.findUnique({ where: { id: jobId }, select: { organizationId: true } });
+  if (!owner) return "skipped";
+  const orgId = owner.organizationId ?? DEFAULT_ORG_ID;
+  if (hasOrgContext() && currentOrgId() === orgId) return processJobInOrg(jobId);
+  return withOrg(orgId, () => processJobInOrg(jobId));
+}
+
+async function processJobInOrg(jobId: string): Promise<ProcessOutcome> {
   const claimed = await prisma.publishingJob.updateMany({
     where: { id: jobId, status: { in: ["QUEUED", "SCHEDULED", "RETRY_WAIT"] }, runAt: { lte: new Date(Date.now() + 5_000) } },
     data: { status: "RUNNING", leaseUntil: new Date(Date.now() + LEASE_MS), attempts: { increment: 1 } },
@@ -116,7 +126,7 @@ export async function processJob(jobId: string): Promise<ProcessOutcome> {
 
   const finals = media.filter((m) => m.role === "final").map((m) => m.media);
   const cover = media.find((m) => m.role === "cover")?.media ?? null;
-  const school = await prisma.schoolProfile.findUnique({ where: { id: "school" } });
+  const school = await prisma.schoolProfile.findFirst();
   const baseCaption = job.platform === "FACEBOOK" ? job.post.captionFacebook ?? job.post.captionInstagram ?? "" : job.post.captionInstagram ?? job.post.captionFacebook ?? "";
   const tags = job.platform === "FACEBOOK" ? job.post.hashtags.slice(0, settings.maxHashtags.FACEBOOK) : job.post.hashtags.slice(0, settings.maxHashtags.INSTAGRAM);
   const captionWithLink = await trackedCaption(job.post, job.platform, baseCaption);

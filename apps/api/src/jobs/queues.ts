@@ -1,5 +1,6 @@
 import { Queue } from "bullmq";
 import { createRedis } from "../lib/redis.js";
+import { currentOrgId, hasOrgContext } from "../lib/tenant.js";
 
 export const QUEUE = { publish: "publish", generate: "generate", system: "system" } as const;
 
@@ -27,5 +28,7 @@ export async function enqueueGenerate(postId: string, opts: { userId?: string; r
 }
 
 export async function enqueueSystem(task: string, data: Record<string, unknown> = {}) {
-  await getQueues().system.add(task, data, { jobId: `${task}-${Date.now()}` });
+  // Started from the dashboard: run only for the organization that asked.
+  const withOrgId = task === "sync_schedules" || data.orgId || !hasOrgContext() ? data : { ...data, orgId: currentOrgId() };
+  await getQueues().system.add(task, withOrgId, { jobId: `${task}-${Date.now()}` });
 }

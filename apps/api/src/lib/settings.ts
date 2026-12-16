@@ -1,4 +1,5 @@
 import { prisma } from "./db.js";
+import { currentOrgId } from "./tenant.js";
 
 export type OperatingMode = "autonomous" | "approval";
 
@@ -87,10 +88,11 @@ export const DEFAULT_SETTINGS: Settings = {
   visualSource: "stock_first",
 };
 
-const KEY = "settings";
+/** Settings are stored per organization. */
+const key = () => `settings:${currentOrgId()}`;
 
 export async function getSettings(): Promise<Settings> {
-  const row = await prisma.systemSetting.findUnique({ where: { key: KEY } });
+  const row = await prisma.systemSetting.findUnique({ where: { key: key() } });
   return { ...DEFAULT_SETTINGS, ...((row?.value as Partial<Settings>) ?? {}) };
 }
 
@@ -98,8 +100,8 @@ export async function updateSettings(patch: Partial<Settings>, userId?: string):
   const current = await getSettings();
   const next = { ...current, ...patch };
   await prisma.systemSetting.upsert({
-    where: { key: KEY },
-    create: { key: KEY, value: next as object, updatedBy: userId },
+    where: { key: key() },
+    create: { key: key(), value: next as object, updatedBy: userId },
     update: { value: next as object, updatedBy: userId },
   });
   return next;

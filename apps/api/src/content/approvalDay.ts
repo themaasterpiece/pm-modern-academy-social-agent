@@ -59,7 +59,7 @@ export async function notifyDayIfReady(postId: string): Promise<boolean> {
   if (!post?.scheduledAt) return false;
   const key = istDayKey(post.scheduledAt);
   const dedupeKey = `day:${key}`;
-  if (await prisma.notification.findUnique({ where: { dedupeKey } })) return false;
+  if (await prisma.notification.findFirst({ where: { dedupeKey } })) return false;
   const posts = await prisma.contentPost.findMany({
     where: { scheduledAt: dayRange(key), status: LIVE },
     orderBy: { scheduledAt: "asc" },

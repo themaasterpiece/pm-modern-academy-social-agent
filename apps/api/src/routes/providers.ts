@@ -1,10 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { prisma } from "../lib/db.js";
+import type { FastifyRequest } from "fastify";
+import { prisma, prismaBase } from "../lib/db.js";
+import { currentOrgId } from "../lib/tenant.js";
+import { AppError } from "../lib/errors.js";
 import { audit } from "../lib/audit.js";
 import { requireAuth } from "../auth/session.js";
 import { encrypt, decrypt, mask } from "../lib/crypto.js";
-import { blockReason, testProvider, usageFor } from "../ai/router.js";
+import { blockReason, platformAllowance, testProvider, usageFor } from "../ai/router.js";
 import { PROVIDER_CATALOG, BUILTIN_PROVIDERS } from "../ai/catalog.js";
 import { badRequest } from "../lib/errors.js";
 import { istNow } from "../lib/time.js";
@@ -28,25 +31,48 @@ const createBody = z.object({
   dailyLimit: z.number().int().min(0).nullable().optional(),
   monthlyLimit: z.number().int().min(0).nullable().optional(),
   monthlyCostLimitUsd: z.number().min(0).max(10000).nullable().optional(),
+  /** Super admin only: a shared platform key every organisation can use (within its daily allowance). */
+  platform: z.boolean().optional(),
 });
 
+const isSuper = (req: FastifyRequest) => !!req.sessionUser?.isSuperAdmin;
+
+/** Loads a config this organisation may see. Platform keys are visible to all but changed only by the super admin. */
+async function loadConfig(req: FastifyRequest, id: string, forWrite: boolean) {
+  const c = await prismaBase.aiProviderConfig.findUnique({ where: { id } });
+  if (!c || (c.organizationId !== null && c.organizationId !== currentOrgId())) throw new AppError(404, "not_found", "Provider not found");
+  if (forWrite && c.organizationId === null && !isSuper(req)) throw new AppError(403, "forbidden", "This is a shared platform key. Add your own key instead, or ask the platform administrator.");
+  return c;
+}
+
 /** Never returns the key itself: only a masked hint. */
-async function dto(c: AiProviderConfig) {
+async function dto(c: AiProviderConfig, superAdmin = false) {
+  const platform = c.organizationId === null;
   let keyHint: string | null = null;
-  if (c.encryptedApiKey) {
+  if (c.encryptedApiKey && platform && !superAdmin) keyHint = "(shared platform key)";
+  else if (c.encryptedApiKey) {
     try { keyHint = mask(decrypt(c.encryptedApiKey)); } catch { keyHint = "(cannot decrypt: ENCRYPTION_KEY changed?)"; }
   }
   const { encryptedApiKey: _omit, ...rest } = c;
-  return { ...rest, hasKey: !!c.encryptedApiKey, keyHint, builtin: BUILTIN_PROVIDERS.has(c.provider), usage: await usageFor(c.id), blockedReason: c.enabled ? await blockReason(c) : "disabled" };
+  return {
+    ...rest, platform, editable: !platform || superAdmin, hasKey: !!c.encryptedApiKey, keyHint, builtin: BUILTIN_PROVIDERS.has(c.provider),
+    usage: await usageFor(c.id, platform && !superAdmin ? "org" : "all"), blockedReason: c.enabled ? await blockReason(c) : "disabled",
+  };
 }
 
 export async function providerRoutes(app: FastifyInstance) {
   app.get("/catalog", { preHandler: requireAuth() }, async () => PROVIDER_CATALOG);
 
-  app.get("/", { preHandler: requireAuth() }, async () => {
-    const rows = await prisma.aiProviderConfig.findMany({ orderBy: [{ capability: "asc" }, { priority: "asc" }] });
-    return Promise.all(rows.map(dto));
+  app.get("/", { preHandler: requireAuth() }, async (req) => {
+    const rows = await prismaBase.aiProviderConfig.findMany({
+      where: { OR: [{ organizationId: currentOrgId() }, { organizationId: null }] },
+      orderBy: [{ capability: "asc" }, { priority: "asc" }],
+    });
+    rows.sort((a, b) => a.capability.localeCompare(b.capability) || Number(a.organizationId === null) - Number(b.organizationId === null) || a.priority - b.priority);
+    return Promise.all(rows.map((r) => dto(r, isSuper(req))));
   });
+
+  app.get("/allowance", { preHandler: requireAuth() }, async () => platformAllowance());
 
   app.post("/", { preHandler: requireAuth("providers:manage") }, async (req) => {
     const b = parse(createBody, req.body);
@@ -56,8 +82,10 @@ export async function providerRoutes(app: FastifyInstance) {
     if (cat.needsKey && !b.apiKey) throw badRequest(`${cat.name} needs an API key`);
     for (const f of cat.extraFields ?? []) if (f.required && !b.extra?.[f.key]) throw badRequest(`${f.label} is required`);
     const isFree = b.isFree ?? cat.isFreeDefault;
-    const row = await prisma.aiProviderConfig.create({
+    if (b.platform && !isSuper(req)) throw new AppError(403, "forbidden", "Only the platform administrator can add shared keys");
+    const row = await prismaBase.aiProviderConfig.create({
       data: {
+        organizationId: b.platform ? null : currentOrgId(),
         capability: b.capability, provider: b.provider, label: b.label, encryptedApiKey: b.apiKey ? encrypt(b.apiKey) : null, extra: b.extra, model: b.model || cat.defaultModel?.[b.capability] || null,
         priority: b.priority, enabled: b.enabled, isFree, allowPaid: b.allowPaid, costPerUnitUsd: b.costPerUnitUsd, dailyLimit: b.dailyLimit ?? null, monthlyLimit: b.monthlyLimit ?? null,
         // Paid providers always get a cost ceiling so usage can never be unbounded by accident.
@@ -65,15 +93,15 @@ export async function providerRoutes(app: FastifyInstance) {
       },
     });
     await audit({ userId: req.user!.id, action: "provider.created", entityType: "ai_provider", entityId: row.id, details: { provider: b.provider, capability: b.capability, allowPaid: b.allowPaid, isFree } });
-    return dto(row);
+    return dto(row, isSuper(req));
   });
 
   app.patch("/:id", { preHandler: requireAuth("providers:manage") }, async (req) => {
     const { id } = parse(idParam, req.params);
     const b = parse(createBody.omit({ capability: true, provider: true }).partial().extend({ apiKey: z.string().trim().min(8).max(500).nullable().optional() }), req.body);
-    const existing = await prisma.aiProviderConfig.findUniqueOrThrow({ where: { id } });
-    const { apiKey, ...rest } = b;
-    const row = await prisma.aiProviderConfig.update({
+    const existing = await loadConfig(req, id, true);
+    const { apiKey, platform: _p, ...rest } = b;
+    const row = await prismaBase.aiProviderConfig.update({
       where: { id },
       data: { ...rest, ...(apiKey !== undefined ? { encryptedApiKey: apiKey ? encrypt(apiKey) : null } : {}) },
     });
@@ -81,14 +109,14 @@ export async function providerRoutes(app: FastifyInstance) {
     if (apiKey !== undefined) details.apiKey = apiKey ? "replaced" : "removed";
     if (rest.allowPaid !== undefined && rest.allowPaid !== existing.allowPaid) details.paidAuthorisationChanged = rest.allowPaid;
     await audit({ userId: req.user!.id, action: "provider.updated", entityType: "ai_provider", entityId: id, details });
-    return dto(row);
+    return dto(row, isSuper(req));
   });
 
   app.delete("/:id", { preHandler: requireAuth("providers:manage") }, async (req) => {
     const { id } = parse(idParam, req.params);
-    const c = await prisma.aiProviderConfig.findUniqueOrThrow({ where: { id } });
+    const c = await loadConfig(req, id, true);
     if (BUILTIN_PROVIDERS.has(c.provider)) throw badRequest("Built-in providers cannot be deleted (disable them instead)");
-    await prisma.aiProviderConfig.delete({ where: { id } });
+    await prismaBase.aiProviderConfig.delete({ where: { id } });
     await audit({ userId: req.user!.id, action: "provider.deleted", entityType: "ai_provider", entityId: id, details: { provider: c.provider } });
     return { ok: true };
   });
@@ -96,7 +124,7 @@ export async function providerRoutes(app: FastifyInstance) {
   /** Test makes one small real call (text: ~20 tokens; image: one 512px image). Paid providers need allowPaid. */
   app.post("/:id/test", { preHandler: requireAuth("providers:manage") }, async (req) => {
     const { id } = parse(idParam, req.params);
-    const c = await prisma.aiProviderConfig.findUniqueOrThrow({ where: { id } });
+    const c = await loadConfig(req, id, false);
     if (!c.isFree && !c.allowPaid) return { ok: false, message: "This is a paid provider. Tick 'Allow paid usage' first; the test makes one very small paid call." };
     const r = await testProvider(id);
     await audit({ userId: req.user!.id, action: "provider.tested", entityType: "ai_provider", entityId: id, details: { ok: r.ok } });
@@ -114,7 +142,7 @@ export async function providerRoutes(app: FastifyInstance) {
     ]);
     const daily = await prisma.$queryRaw<{ day: string; cost: number; calls: number }[]>`
       SELECT to_char(("createdAt" AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS day, COALESCE(SUM("costUsd"),0)::float AS cost, COUNT(*)::int AS calls
-      FROM "AiUsage" WHERE "createdAt" >= ${since} GROUP BY 1 ORDER BY 1`;
+      FROM "AiUsage" WHERE "createdAt" >= ${since} AND "organizationId" = ${currentOrgId()} GROUP BY 1 ORDER BY 1`;
     return {
       days: q.days,
       monthCostUsd: monthTotal._sum.costUsd ?? 0,

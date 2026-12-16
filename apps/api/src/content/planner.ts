@@ -6,6 +6,7 @@ import { getSettings, type CategoryMix } from "../lib/settings.js";
 import { IST, inPostingHours, istMonthKey, istToUtc, toIst } from "../lib/time.js";
 import { notify } from "../notify/index.js";
 import type { ContentCategory, Platform, PostFormat, PostingRule } from "../generated/prisma/client.js";
+import { currentOrgId } from "../lib/tenant.js";
 
 const CATEGORIES: ContentCategory[] = ["PARENT_EDUCATION", "ACADEMIC", "SCHOOL_LIFE", "PARENT_TRUST", "BRAND", "ADMISSIONS", "LOCAL", "ACHIEVEMENT"];
 
@@ -52,7 +53,7 @@ function ruleApplies(rule: PostingRule, day: DateTime): boolean {
 }
 
 async function calendarFor(month: string) {
-  return prisma.contentCalendar.upsert({ where: { month }, create: { month }, update: {} });
+  return prisma.contentCalendar.upsert({ where: { organizationId_month: { organizationId: currentOrgId(), month } }, create: { month }, update: {} });
 }
 
 /**
@@ -82,7 +83,7 @@ export async function planAhead(days?: number, from = new Date()): Promise<{ cre
       const formatsToday = rule.formats.length ? rule.formats : (["IMAGE"] as PostFormat[]);
       // Rotate between the allowed formats by day so e.g. IMAGE/CAROUSEL alternate.
       const format = formatsToday[(day.ordinal + rule.timeOfDay.length) % formatsToday.length];
-      const existing = await prisma.calendarSlot.findUnique({ where: { slotAt_format: { slotAt, format } } });
+      const existing = await prisma.calendarSlot.findFirst({ where: { slotAt, format } });
       if (existing) continue;
 
       const monthKey = istMonthKey(slotAt);
@@ -127,7 +128,7 @@ export async function planAhead(days?: number, from = new Date()): Promise<{ cre
     // Festival with no matching rule slot that day → add a dedicated morning slot.
     if (festival && !festivalUsed) {
       const slotAt = istToUtc(dateIso, "07:30");
-      if (slotAt > new Date(Date.now() + 15 * 60_000) && !(await prisma.calendarSlot.findUnique({ where: { slotAt_format: { slotAt, format: "IMAGE" } } }))) {
+      if (slotAt > new Date(Date.now() + 15 * 60_000) && !(await prisma.calendarSlot.findFirst({ where: { slotAt, format: "IMAGE" } }))) {
         const cal = await calendarFor(istMonthKey(slotAt));
         const post = await prisma.contentPost.create({ data: { title: `${festival.name} greeting`, category: "LOCAL", format: "IMAGE", platforms: ["FACEBOOK", "INSTAGRAM"], status: "DRAFT", scheduledAt: slotAt, occasion: festival.name, campaignId: festival.id, language: "", createdBy: "ai" } });
         await prisma.calendarSlot.create({ data: { calendarId: cal.id, slotAt, category: "LOCAL", format: "IMAGE", platforms: ["FACEBOOK", "INSTAGRAM"], occasion: festival.name, campaignId: festival.id, theme: festival.description, postId: post.id } });
@@ -164,7 +165,7 @@ export async function monthlyStrategy(month?: string) {
     prompt: `Month: ${target}\nTarget category mix (%): ${JSON.stringify(mix)}\nOccasions: ${festivals.map((f) => `${f.name} (${toIst(f.startsAt).toISODate()})`).join(", ") || "none"}\nLatest performance learnings: ${(insight?.findings as { text?: string } | null)?.text ?? "none yet"}\nCompetitor observations (use only to differentiate, never name them): ${competitorNotes.map((c) => c.summary).join(" | ") || "none"}\nReturn a short summary, one theme per week and 3–5 focus points.`,
   });
   const strategy = res.json ?? base;
-  await prisma.contentCalendar.upsert({ where: { month: target }, create: { month: target, strategy: { mix, ...strategy } as object, summary: strategy.summary }, update: { strategy: { mix, ...strategy } as object, summary: strategy.summary } });
+  await prisma.contentCalendar.upsert({ where: { organizationId_month: { organizationId: currentOrgId(), month: target } }, create: { month: target, strategy: { mix, ...strategy } as object, summary: strategy.summary }, update: { strategy: { mix, ...strategy } as object, summary: strategy.summary } });
   await notify({ event: "monthly_strategy", title: `Content strategy for ${start.toFormat("LLLL yyyy")}`, body: `${strategy.summary}\n\n${strategy.weeklyThemes.map((w) => `Week ${w.week}: ${w.theme}`).join("\n")}\n\nFocus: ${strategy.focus.join("; ")}`, dedupeKey: `strategy:${target}` });
   return strategy;
 }

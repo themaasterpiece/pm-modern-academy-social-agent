@@ -8,6 +8,7 @@ import { env, isProd } from "./config/env.js";
 import { logger } from "./lib/logger.js";
 import { AppError } from "./lib/errors.js";
 import { loadSession } from "./auth/session.js";
+import { resolveOrg, runInOrg } from "./auth/org.js";
 import { authRoutes } from "./routes/auth.js";
 import { userRoutes } from "./routes/users.js";
 import { schoolRoutes } from "./routes/school.js";
@@ -22,6 +23,7 @@ import { admissionRoutes, publicAdmissionRoutes } from "./routes/admissions.js";
 import { automationRoutes } from "./routes/automation.js";
 import { notificationRoutes } from "./routes/notifications.js";
 import { publishingRoutes } from "./routes/publishing.js";
+import { adminRoutes, orgPublicRoutes } from "./routes/orgs.js";
 import { providerRoutes } from "./routes/providers.js";
 import { dashboardRoutes } from "./routes/dashboard.js";
 import { healthRoutes } from "./routes/health.js";
@@ -44,6 +46,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(multipart, { limits: { fileSize: 200 * 1024 * 1024, files: 30 } });
 
   app.addHook("onRequest", loadSession);
+  app.addHook("onRequest", resolveOrg);
+  app.addHook("preValidation", runInOrg);
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof ZodError) {
@@ -75,6 +79,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(notificationRoutes, { prefix: "/api" });
   await app.register(publishingRoutes, { prefix: "/api/publishing" });
   await app.register(providerRoutes, { prefix: "/api/providers" });
+  await app.register(orgPublicRoutes, { prefix: "/api/org" });
+  await app.register(adminRoutes, { prefix: "/api/admin" });
   await app.register(publicMediaRoutes);
   await app.register(publicAdmissionRoutes);
   if (env.META_MODE === "sandbox") await app.register(sandboxRoutes, { prefix: "/__sandbox" });

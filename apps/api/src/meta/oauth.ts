@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { env } from "../config/env.js";
-import { prisma } from "../lib/db.js";
+import { prisma, prismaBase } from "../lib/db.js";
+import { currentOrgId } from "../lib/tenant.js";
 import { decrypt, encrypt, randomToken } from "../lib/crypto.js";
 import { badRequest } from "../lib/errors.js";
 import { audit } from "../lib/audit.js";
@@ -78,9 +79,9 @@ interface PageRow {
 
 /** Handle the OAuth redirect: verify state, exchange code, store encrypted long-lived tokens, link the Page and IG account. */
 export async function completeOAuth(code: string, state: string): Promise<{ userId: string; accounts: SocialAccount[] }> {
-  const st = await prisma.oAuthState.findUnique({ where: { state } });
+  const st = await prisma.oAuthState.findFirst({ where: { state } });
   if (!st || st.expiresAt < new Date()) throw badRequest("OAuth state is invalid or expired. Please start the connection again.");
-  await prisma.oAuthState.delete({ where: { state } });
+  await prisma.oAuthState.deleteMany({ where: { state } });
 
   const short = await graph.get<{ access_token: string }>("oauth/access_token", { client_id: appId(), client_secret: appSecret(), redirect_uri: redirectUri(), code });
   const long = await graph.get<{ access_token: string; expires_in?: number }>("oauth/access_token", { grant_type: "fb_exchange_token", client_id: appId(), client_secret: appSecret(), fb_exchange_token: short.access_token });
@@ -101,7 +102,14 @@ export async function completeOAuth(code: string, state: string): Promise<{ user
     fields: "id,name,access_token,picture{url},followers_count,instagram_business_account{id,username,name,profile_picture_url,followers_count}",
     ...tokenParams(long.access_token),
   });
-  if (!pages.data?.length) throw badRequest("No Facebook Page was shared. Re-connect and select the PM Modern Academy Page.");
+  if (!pages.data?.length) throw badRequest("No Facebook Page was shared. Re-connect and select your organisation's Page. If you have no Page yet, follow the setup guide on this screen.");
+
+  // A Page (and its Instagram) can belong to only one organisation on this platform.
+  const otherOrg = await prismaBase.socialAccount.findFirst({
+    where: { externalId: { in: pages.data.flatMap((p) => [p.id, p.instagram_business_account?.id].filter(Boolean) as string[]) }, NOT: { organizationId: currentOrgId() } },
+    select: { name: true },
+  });
+  if (otherOrg) throw badRequest(`"${otherOrg.name}" is already connected to another organisation on this platform. Untick it in the Facebook dialog and select only your own Page.`);
 
   const accounts: SocialAccount[] = [];
   // If several pages were granted, the admin selects the active one on the connection screen; all are stored.

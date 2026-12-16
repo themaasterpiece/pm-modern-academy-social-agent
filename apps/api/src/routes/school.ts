@@ -5,11 +5,12 @@ import { prisma } from "../lib/db.js";
 import { audit } from "../lib/audit.js";
 import { requireAuth } from "../auth/session.js";
 import { idParam, optionalNullableString, parse } from "./_util.js";
+import { currentOrgId } from "../lib/tenant.js";
 
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 
 export async function schoolRoutes(app: FastifyInstance) {
-  app.get("/school", { preHandler: requireAuth() }, async () => prisma.schoolProfile.findUnique({ where: { id: "school" } }));
+  app.get("/school", { preHandler: requireAuth() }, async () => prisma.schoolProfile.findFirst());
   app.put("/school", { preHandler: requireAuth("settings:edit") }, async (req) => {
     const b = parse(z.object({
       name: z.string().min(2).max(120), shortName: optionalNullableString, board: z.string().max(40).optional(), affiliationNo: optionalNullableString, schoolType: optionalNullableString,
@@ -20,13 +21,13 @@ export async function schoolRoutes(app: FastifyInstance) {
       vision: optionalNullableString, mission: optionalNullableString, principalName: optionalNullableString, principalMessage: optionalNullableString, audienceNotes: optionalNullableString,
     }), req.body);
     const data = { ...b, email: b.email || null, website: b.website || null };
-    const school = await prisma.schoolProfile.update({ where: { id: "school" }, data });
+    const school = await prisma.schoolProfile.update({ where: { organizationId: currentOrgId() }, data });
     await audit({ userId: req.user!.id, action: "school.updated", entityType: "school", entityId: "school", details: data });
     return school;
   });
 
   app.get("/brand", { preHandler: requireAuth() }, async () => {
-    const brand = await prisma.brandKit.findUnique({ where: { id: "brand" } });
+    const brand = await prisma.brandKit.findFirst();
     const logo = brand?.logoAssetId ? await prisma.mediaAsset.findUnique({ where: { id: brand.logoAssetId } }) : null;
     const assets = await prisma.brandAsset.findMany({ include: { media: true } });
     return { ...brand, logo: logo ? mediaDto(logo) : null, assets: assets.map((a) => ({ ...a, media: mediaDto(a.media) })) };
@@ -38,7 +39,7 @@ export async function schoolRoutes(app: FastifyInstance) {
       logoAssetId: z.string().nullable().optional(), tagline: optionalNullableString, voiceTone: z.string().max(1000).optional(),
       doList: z.array(z.string().max(200)).max(20).optional(), dontList: z.array(z.string().max(200)).max(20).optional(), footerText: optionalNullableString, emojiPolicy: z.string().max(100).optional(),
     }), req.body);
-    const brand = await prisma.brandKit.update({ where: { id: "brand" }, data: b });
+    const brand = await prisma.brandKit.update({ where: { organizationId: currentOrgId() }, data: b });
     await audit({ userId: req.user!.id, action: "brand.updated", entityType: "brand", entityId: "brand", details: b });
     return brand;
   });

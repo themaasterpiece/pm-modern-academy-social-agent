@@ -22,7 +22,7 @@ export async function calendarRoutes(app: FastifyInstance) {
 
   app.get("/month/:month", { preHandler: requireAuth() }, async (req) => {
     const { month } = parse(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }), req.params);
-    const cal = await prisma.contentCalendar.findUnique({ where: { month } });
+    const cal = await prisma.contentCalendar.findFirst({ where: { month } });
     const counts = cal ? await prisma.calendarSlot.groupBy({ by: ["category"], where: { calendarId: cal.id }, _count: true }) : [];
     return { calendar: cal, categoryCounts: counts, mix: await effectiveMix(new Date(`${month}-15T00:00:00+05:30`)) };
   });

@@ -1,4 +1,5 @@
-import { prisma } from "../lib/db.js";
+import { prisma, prismaBase } from "../lib/db.js";
+import { withOrg } from "../lib/tenant.js";
 import { logger } from "../lib/logger.js";
 import { getSettings } from "../lib/settings.js";
 import { notify } from "../notify/index.js";
@@ -15,6 +16,17 @@ export type Enqueue = (jobId: string, attempt: number) => Promise<void>;
  *  5. enqueue due jobs exactly once (conditional status update + BullMQ jobId dedupe)
  */
 export async function dispatchTick(enqueue: Enqueue, now = new Date()): Promise<{ recovered: number; missed: number; released: number; enqueued: number }> {
+  // Each organization has its own settings (posting hours, late-post window, STOP ALL), so dispatch runs per organization.
+  const orgs = await prismaBase.organization.findMany({ where: { status: "active" }, select: { id: true }, orderBy: { createdAt: "asc" } });
+  const total = { recovered: 0, missed: 0, released: 0, enqueued: 0 };
+  for (const o of orgs) {
+    const r = await withOrg(o.id, () => dispatchTickForOrg(enqueue, now));
+    for (const k of Object.keys(total) as (keyof typeof total)[]) total[k] += r[k];
+  }
+  return total;
+}
+
+async function dispatchTickForOrg(enqueue: Enqueue, now: Date): Promise<{ recovered: number; missed: number; released: number; enqueued: number }> {
   const settings = await getSettings();
   const graceMs = settings.missedGraceMinutes * 60_000;
 

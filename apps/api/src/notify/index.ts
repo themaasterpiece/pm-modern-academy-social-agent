@@ -57,7 +57,7 @@ export function registerChannel(sender: ChannelSender) {
 export async function notify(n: NotifyInput): Promise<string | null> {
   try {
     if (n.dedupeKey) {
-      const exists = await prisma.notification.findUnique({ where: { dedupeKey: n.dedupeKey } });
+      const exists = await prisma.notification.findFirst({ where: { dedupeKey: n.dedupeKey } });
       if (exists) return null;
     }
     const row = await prisma.notification.create({

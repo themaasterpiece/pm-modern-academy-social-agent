@@ -63,8 +63,8 @@ ${insights ? `Recent performance learnings (use them):\n${insights}` : ""}`;
 
 async function contextBlocks(input: CopyInput) {
   const [school, brand, facts, recent, insight] = await Promise.all([
-    prisma.schoolProfile.findUnique({ where: { id: "school" } }),
-    prisma.brandKit.findUnique({ where: { id: "brand" } }),
+    prisma.schoolProfile.findFirst(),
+    prisma.brandKit.findFirst(),
     prisma.approvedFact.findMany({ where: { active: true }, take: 40 }),
     prisma.contentPost.findMany({ where: { hook: { not: null } }, orderBy: { createdAt: "desc" }, take: 25, select: { hook: true, title: true, aiMeta: true } }),
     prisma.strategyInsight.findFirst({ where: { kind: "summary" }, orderBy: { weekStart: "desc" } }),

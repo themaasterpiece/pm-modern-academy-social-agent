@@ -12,6 +12,8 @@ export const SESSION_COOKIE = "pmma_sid";
 declare module "fastify" {
   interface FastifyRequest {
     user?: User;
+    /** The signed-in account before organization membership is applied (super admin routes use this). */
+    sessionUser?: User;
     sessionId?: string;
     csrfToken?: string;
   }
@@ -68,6 +70,7 @@ export async function loadSession(req: FastifyRequest) {
   const session = await prisma.session.findUnique({ where: { id }, include: { user: true } });
   if (!session || session.expiresAt < new Date() || !session.user.active) return;
   req.user = session.user;
+  req.sessionUser = session.user;
   req.sessionId = id;
   req.csrfToken = session.csrfToken;
   // Touch at most once every 5 minutes

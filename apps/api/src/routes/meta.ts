@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { env } from "../config/env.js";
-import { prisma } from "../lib/db.js";
+import { prisma, prismaBase } from "../lib/db.js";
+import { DEFAULT_ORG_ID, withOrg } from "../lib/tenant.js";
 import { audit } from "../lib/audit.js";
 import { logger } from "../lib/logger.js";
 import { requireAuth } from "../auth/session.js";
@@ -29,11 +30,15 @@ export async function metaRoutes(app: FastifyInstance) {
   /** Facebook redirects here. No session needed: the state parameter binds the flow to the admin who started it. */
   app.get("/oauth/callback", async (req, reply) => {
     const q = parse(z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional(), error_description: z.string().optional() }), req.query);
-    const back = `${env.APP_BASE_URL.replace(/\/$/, "")}/integrations/facebook`;
+    // The callback carries no org header: the stored state says which organisation started the flow.
+    const st = q.state ? await prismaBase.oAuthState.findUnique({ where: { state: q.state }, select: { organizationId: true } }) : null;
+    const orgId = st?.organizationId ?? DEFAULT_ORG_ID;
+    const org = await prismaBase.organization.findUnique({ where: { id: orgId }, select: { slug: true } });
+    const back = `${env.APP_BASE_URL.replace(/\/$/, "")}/${org?.slug ?? "pm-modern-academy"}/integrations/facebook`;
     if (q.error || !q.code || !q.state) return reply.redirect(`${back}?error=${encodeURIComponent(q.error_description ?? q.error ?? "Authorisation was cancelled")}`);
     try {
-      const { userId, accounts } = await completeOAuth(q.code, q.state);
-      await audit({ userId, action: "meta.oauth_completed", details: { accounts: accounts.map((a) => `${a.platform}:${a.name}`) } });
+      const { userId, accounts } = await withOrg(orgId, () => completeOAuth(q.code!, q.state!));
+      await withOrg(orgId, () => audit({ userId, action: "meta.oauth_completed", details: { accounts: accounts.map((a) => `${a.platform}:${a.name}`) } }));
       return reply.redirect(`${back}?connected=${accounts.length}`);
     } catch (err) {
       logger.error({ err }, "OAuth callback failed");

@@ -350,7 +350,7 @@ describe("approval days", () => {
     const a = await mk("Tiffin", d2.set({ hour: 7, minute: 30 }).toJSDate(), "PENDING_APPROVAL");
     const b = await mk("Reel", d2.set({ hour: 13, minute: 30 }).toJSDate(), "PENDING_APPROVAL");
     expect(await notifyDayIfReady(b.id)).toBe(true);
-    const n = await prisma.notification.findUnique({ where: { dedupeKey: `day:${d2.toISODate()}` } });
+    const n = await prisma.notification.findFirst({ where: { dedupeKey: `day:${d2.toISODate()}` } });
     expect(n!.title).toMatch(/2 ready/);
     expect(n!.body).toContain("7:30 AM");
     expect(await notifyDayIfReady(a.id)).toBe(false);
@@ -364,7 +364,7 @@ describe("approval days", () => {
     expect(l.status).toBe("CANCELLED");
     expect(l.rejectionReason).toMatch(/not approved before/);
     expect((await prisma.contentPost.findUniqueOrThrow({ where: { id: soon.id } })).status).toBe("PENDING_APPROVAL");
-    expect(await prisma.notification.findUnique({ where: { dedupeKey: `remind:${soon.id}` } })).not.toBeNull();
+    expect(await prisma.notification.findFirst({ where: { dedupeKey: `remind:${soon.id}` } })).not.toBeNull();
     await prisma.contentPost.update({ where: { id: soon.id }, data: { status: "CANCELLED" } });
   });
 });
@@ -425,7 +425,7 @@ describe("media library", () => {
   it("staff uploaders: phone photo is auto-rotated, location data removed, kept for review, and they can do nothing else", async () => {
     // Re-use the viewer's session (login is rate-limited) and make that account a staff uploader for this test.
     const staff = await createUser("VIEWER");
-    await prisma.user.update({ where: { id: staff.userId }, data: { role: "UPLOADER" } });
+    await prisma.membership.updateMany({ where: { userId: staff.userId }, data: { role: "UPLOADER" } });
     // A phone-style JPEG: stored landscape 400×300 with EXIF orientation 6 (rotate 90°) and GPS-like EXIF.
     const raw = await sharp({ create: { width: 400, height: 300, channels: 3, background: "#aa6633" } }).withMetadata({ orientation: 6, exif: { IFD0: { Make: "TestPhone", Copyright: "GPS 24.79N 85.00E" } } }).jpeg().toBuffer();
     expect((await sharp(raw).metadata()).orientation).toBe(6);
@@ -464,7 +464,7 @@ describe("media library", () => {
     const res2 = await app.inject({ method: "POST", url: "/api/media", payload: body, headers: { cookie: staff.cookie, "x-csrf-token": staff.csrf, "content-type": `multipart/form-data; boundary=${boundary}` } });
     const m2 = res2.json().items[0];
     expect((await api(owner).patch(`/api/media/${m2.id}`, { title: "x" })).json().approvedForUse).toBe(false);
-    await prisma.user.update({ where: { id: staff.userId }, data: { role: "VIEWER" } });
+    await prisma.membership.updateMany({ where: { userId: staff.userId }, data: { role: "VIEWER" } });
   });
 
   it("explains iPhone HEIC photos instead of failing silently", async () => {

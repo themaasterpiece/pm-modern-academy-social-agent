@@ -4,7 +4,8 @@ import type { FastifyInstance } from "fastify";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { z } from "zod";
-import { prisma } from "../lib/db.js";
+import { prisma, prismaBase } from "../lib/db.js";
+import { DEFAULT_ORG_ID, withOrg } from "../lib/tenant.js";
 import { badRequest, notFound } from "../lib/errors.js";
 import { audit } from "../lib/audit.js";
 import { requireAuth } from "../auth/session.js";
@@ -133,7 +134,7 @@ export async function publicMediaRoutes(app: FastifyInstance) {
   const handler = async (req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) => {
     const { file } = req.params as { file: string };
     const token = file.replace(/\.[a-z0-9]+$/i, "");
-    const asset = await prisma.mediaAsset.findUnique({ where: { publicToken: token } });
+    const asset = await prismaBase.mediaAsset.findUnique({ where: { publicToken: token } });
     if (!asset) throw notFound("Media");
     const path = absPath(asset.storageKey);
     const st = await stat(path).catch(() => null);
@@ -156,7 +157,7 @@ export async function publicMediaRoutes(app: FastifyInstance) {
   app.get("/media/sc/:file", async (req, reply) => {
     const m = (req.params as { file: string }).file.match(/^([A-Za-z0-9_-]+)-(wide|square)\.jpg$/);
     if (!m) throw notFound("Media");
-    const asset = await prisma.mediaAsset.findUnique({ where: { publicToken: m[1] } });
+    const asset = await prismaBase.mediaAsset.findUnique({ where: { publicToken: m[1] } });
     if (!asset || !asset.mimeType.startsWith("image/")) throw notFound("Media");
     const [w, h] = m[2] === "square" ? [1080, 1080] : [1200, 628];
     const src = await readFile(absPath(asset.storageKey));
@@ -173,18 +174,18 @@ export async function publicMediaRoutes(app: FastifyInstance) {
    */
   app.get("/media/s/:token", async (req, reply) => {
     const { token } = req.params as { token: string };
-    const asset = await prisma.mediaAsset.findUnique({ where: { publicToken: token.replace(/\.html$/, "") } });
+    const asset = await prismaBase.mediaAsset.findUnique({ where: { publicToken: token.replace(/\.html$/, "") } });
     if (!asset || !asset.mimeType.startsWith("image/")) throw notFound("Post");
     const q = req.query as { t?: string; d?: string };
     const esc = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-    const title = esc((q.t ?? asset.title ?? "PM Modern Academy").slice(0, 120));
+    const school = await withOrg(asset.organizationId ?? DEFAULT_ORG_ID, () => prisma.schoolProfile.findFirst());
+    const title = esc((q.t ?? asset.title ?? school?.name ?? "").slice(0, 120));
     const desc = esc((q.d ?? "").slice(0, 300));
     // Facebook crops link pictures: a wide card for single posts, a square one for carousel cards. The whole
     // creative is fitted in, over a soft blurred copy of itself, so nothing (name, contact row) is cut off.
     const shape = (req.query as { f?: string }).f === "square" ? "square" : "wide";
     const img = `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/media/sc/${asset.publicToken}-${shape}.jpg`;
     const [ogW, ogH] = shape === "square" ? [1080, 1080] : [1200, 628];
-    const school = await prisma.schoolProfile.findFirst();
     const wa = (school?.whatsapp ?? "").replace(/\D/g, "");
     const waUrl = wa ? `https://wa.me/${wa.length === 10 ? `91${wa}` : wa}?text=Hi` : "";
     reply.header("content-type", "text/html; charset=utf-8").header("cache-control", "public, max-age=3600").header("x-robots-tag", "noindex");

@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { SIZES, type TemplateName } from "../creative/templates.js";
 import { PHOTO_LAYOUTS, pickLook, type Look } from "../creative/looks.js";
-import { prisma } from "../lib/db.js";
+import { prisma, prismaBase } from "../lib/db.js";
+import { currentOrgId, DEFAULT_ORG_ID, hasOrgContext, withOrg } from "../lib/tenant.js";
 import { sha256 } from "../lib/crypto.js";
 import { logger } from "../lib/logger.js";
 import { getSettings } from "../lib/settings.js";
@@ -399,7 +400,15 @@ export function contentHashOf(captionFb: string | null, captionIg: string | null
 /**
  * Full generation pipeline for one post: copy → hashtags → creatives → duplicate check → safety → status.
  */
+/** Generates a post as the organization that owns it (background jobs carry only the post id). */
 export async function generatePost(postId: string, opts: { userId?: string; regenerate?: boolean } = {}): Promise<ContentPost> {
+  const owner = await prismaBase.contentPost.findUnique({ where: { id: postId }, select: { organizationId: true } });
+  const orgId = owner?.organizationId ?? DEFAULT_ORG_ID;
+  if (hasOrgContext() && currentOrgId() === orgId) return generatePostInOrg(postId, opts);
+  return withOrg(orgId, () => generatePostInOrg(postId, opts));
+}
+
+async function generatePostInOrg(postId: string, opts: { userId?: string; regenerate?: boolean }): Promise<ContentPost> {
   const post0 = await prisma.contentPost.findUniqueOrThrow({ where: { id: postId }, include: { slot: true } });
   const settings = await getSettings();
   const job = await prisma.generationJob.create({ data: { type: "post", postId, status: "RUNNING", startedAt: new Date(), attempts: post0.generationAttempts + 1 } });

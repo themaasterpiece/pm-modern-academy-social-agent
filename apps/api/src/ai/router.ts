@@ -1,4 +1,5 @@
-import { prisma } from "../lib/db.js";
+import { prisma, prismaBase } from "../lib/db.js";
+import { currentOrgId, DEFAULT_ORG_ID } from "../lib/tenant.js";
 import { decrypt } from "../lib/crypto.js";
 import { logger } from "../lib/logger.js";
 import { istNow } from "../lib/time.js";
@@ -62,7 +63,12 @@ function registry(cap: Capability): Record<string, unknown> {
 type Candidate = { config: AiProviderConfig | null; name: string };
 
 async function candidates(cap: Capability): Promise<Candidate[]> {
-  const configs = await prisma.aiProviderConfig.findMany({ where: { capability: cap, enabled: true }, orderBy: { priority: "asc" } });
+  // The organisation's own keys come first, then the platform's shared keys (organizationId null).
+  const configs = await prismaBase.aiProviderConfig.findMany({
+    where: { capability: cap, enabled: true, OR: [{ organizationId: currentOrgId() }, { organizationId: null }] },
+    orderBy: { priority: "asc" },
+  });
+  configs.sort((a, b) => Number(a.organizationId === null) - Number(b.organizationId === null) || a.priority - b.priority);
   const list: Candidate[] = configs.map((c) => ({ config: c, name: c.provider }));
   // The offline/built-in provider is always the last resort (free, no key).
   const builtin = BUILTIN_DEFAULT[cap];
@@ -76,12 +82,14 @@ export interface UsageStatus {
   monthlyCostUsd: number;
 }
 
-export async function usageFor(providerId: string): Promise<UsageStatus> {
+/** Usage of one provider config. A key's own limits count every organisation's calls (scope "all"); "org" counts only the current one. */
+export async function usageFor(providerId: string, scope: "all" | "org" = "all"): Promise<UsageStatus> {
   const dayStart = istNow().startOf("day").toJSDate();
   const monthStart = istNow().startOf("month").toJSDate();
+  const db = scope === "all" ? prismaBase : prisma;
   const [daily, monthly] = await Promise.all([
-    prisma.aiUsage.aggregate({ where: { providerId, success: true, createdAt: { gte: dayStart } }, _sum: { units: true } }),
-    prisma.aiUsage.aggregate({ where: { providerId, success: true, createdAt: { gte: monthStart } }, _sum: { units: true, costUsd: true } }),
+    db.aiUsage.aggregate({ where: { providerId, success: true, createdAt: { gte: dayStart } }, _sum: { units: true } }),
+    db.aiUsage.aggregate({ where: { providerId, success: true, createdAt: { gte: monthStart } }, _sum: { units: true, costUsd: true } }),
   ]);
   return { dailyUsed: daily._sum.units ?? 0, monthlyUsed: monthly._sum.units ?? 0, monthlyCostUsd: monthly._sum.costUsd ?? 0 };
 }
@@ -93,7 +101,23 @@ export async function blockReason(c: AiProviderConfig): Promise<string | null> {
   if (c.dailyLimit != null && u.dailyUsed >= c.dailyLimit) return `${c.label}: daily limit ${c.dailyLimit} reached`;
   if (c.monthlyLimit != null && u.monthlyUsed >= c.monthlyLimit) return `${c.label}: monthly limit ${c.monthlyLimit} reached`;
   if (c.monthlyCostLimitUsd != null && u.monthlyCostUsd >= c.monthlyCostLimitUsd) return `${c.label}: monthly cost limit $${c.monthlyCostLimitUsd} reached`;
+  if (c.organizationId === null) {
+    // Shared paid keys bill the platform owner, so only the default organisation may use them.
+    if (!c.isFree && currentOrgId() !== DEFAULT_ORG_ID) return `${c.label}: shared paid key is reserved for the platform owner`;
+    const s = await platformAllowance();
+    if (s.limit != null && s.used >= s.limit) return `${c.label}: this organisation's daily allowance of ${s.limit} shared AI calls is used up (add your own key in AI providers)`;
+  }
   return null;
+}
+
+/** How many calls on the platform's shared keys the current organisation made today, and its daily cap (null = no cap). */
+export async function platformAllowance(): Promise<{ used: number; limit: number | null }> {
+  const org = await prismaBase.organization.findUnique({ where: { id: currentOrgId() }, select: { aiDailyLimit: true } });
+  const limit = org?.aiDailyLimit ?? null;
+  if (limit == null) return { used: 0, limit: null };
+  const dayStart = istNow().startOf("day").toJSDate();
+  const r = await prisma.aiUsage.aggregate({ where: { success: true, createdAt: { gte: dayStart }, provider: { organizationId: null } }, _sum: { units: true } });
+  return { used: r._sum.units ?? 0, limit };
 }
 
 function ctxFor(c: AiProviderConfig | null): ProviderContext {
@@ -181,8 +205,8 @@ export const ai = {
 
 /** Lightweight connectivity check used by the provider settings screen. */
 export async function testProvider(id: string): Promise<{ ok: boolean; message: string }> {
-  const c = await prisma.aiProviderConfig.findUnique({ where: { id } });
-  if (!c) return { ok: false, message: "Provider not found" };
+  const c = await prismaBase.aiProviderConfig.findUnique({ where: { id } });
+  if (!c || (c.organizationId !== null && c.organizationId !== currentOrgId())) return { ok: false, message: "Provider not found" };
   const cap = c.capability as Capability;
   const provider = registry(cap)[c.provider];
   if (!provider) return { ok: false, message: "Provider not implemented" };

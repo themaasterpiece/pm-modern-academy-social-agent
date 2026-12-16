@@ -8,6 +8,7 @@ import { notify } from "../notify/index.js";
 import { graph } from "../meta/graph.js";
 import { pageToken, tokenParams } from "../meta/oauth.js";
 import type { Competitor } from "../generated/prisma/client.js";
+import { currentOrgId } from "../lib/tenant.js";
 
 export const USER_AGENT = "PMModernAcademySocialResearch/1.0 (+public school marketing research; respects robots.txt)";
 const lastHit = new Map<string, number>();
@@ -94,7 +95,7 @@ const ResearchSchema = z.object({
  * fields without reliable information must be listed in `unavailable` rather than guessed.
  */
 export async function discoverCompetitors(): Promise<number> {
-  const school = await prisma.schoolProfile.findUnique({ where: { id: "school" } });
+  const school = await prisma.schoolProfile.findFirst();
   const known = await prisma.competitor.findMany({ select: { name: true } });
   const res = await ai.text({
     purpose: "competitor_research", webSearch: true, schema: ResearchSchema, effort: "high", maxTokens: 32000,
@@ -113,7 +114,7 @@ export async function discoverCompetitors(): Promise<number> {
       strengths: s.strengths, weaknesses: s.weaknesses, opportunities: s.opportunities, unavailable: s.unavailable,
       sources: s.sources.map((url) => ({ url, accessedAt: new Date().toISOString() })), dataQuality: s.unavailable.length > 6 ? "unverified" : "partial", lastResearchedAt: new Date(),
     };
-    await prisma.competitor.upsert({ where: { name: s.name }, create: { name: s.name, ...data }, update: data });
+    await prisma.competitor.upsert({ where: { organizationId_name: { organizationId: currentOrgId(), name: s.name } }, create: { name: s.name, ...data }, update: data });
     n++;
   }
   return n;

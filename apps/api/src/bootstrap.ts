@@ -1,41 +1,58 @@
 import { env } from "./config/env.js";
-import { prisma } from "./lib/db.js";
+import { prisma, prismaBase } from "./lib/db.js";
 import { encrypt } from "./lib/crypto.js";
 import { logger } from "./lib/logger.js";
 import { hashPassword } from "./auth/password.js";
 import { DEFAULT_HASHTAGS } from "./content/hashtags.js";
 import { OCCASIONS } from "./content/occasions.js";
 import { istToUtc } from "./lib/time.js";
+import { currentOrgId, DEFAULT_ORG_ID, withOrg } from "./lib/tenant.js";
+
+/** The first organization's school profile (PM Modern Academy). New organizations start from their own name. */
+const DEFAULT_SCHOOL = {
+  name: "PM Modern Academy", shortName: "PMMA", board: "CBSE", schoolType: "CBSE-affiliated senior secondary school",
+  locality: "Ashok Nagar", city: "Gaya", state: "Bihar", pinCode: "823001", classesOffered: "Nursery to Class XII",
+  audienceNotes: "Primary: parents aged 30–40 in Gaya city and nearby localities. Secondary: parents 25–45, grandparents, local educators, prospective students.",
+};
 
 /** Idempotent first-run setup. Safe to run on every start of api and worker. */
 export async function bootstrap() {
-  await prisma.schoolProfile.upsert({
-    where: { id: "school" },
-    create: {
-      id: "school", name: "PM Modern Academy", shortName: "PMMA", board: "CBSE", schoolType: "CBSE-affiliated senior secondary school",
-      locality: "Ashok Nagar", city: "Gaya", state: "Bihar", pinCode: "823001", classesOffered: "Nursery to Class XII",
-      facilities: [], usps: [], languages: ["en", "hi", "hinglish"],
-      audienceNotes: "Primary: parents aged 30–40 in Gaya city and nearby localities. Secondary: parents 25–45, grandparents, local educators, prospective students.",
-    },
-    update: {},
-  });
-  await prisma.brandKit.upsert({
-    where: { id: "brand" },
-    create: {
-      id: "brand", tagline: "Strong roots. Modern wings.",
-      doList: ["speak to parents as partners", "be warm and respectful", "keep sentences short", "use local Gaya context where natural"],
-      dontList: ["use fear or shame", "make unverified claims", "use slang that parents may find disrespectful", "overuse emojis or hashtags"],
-    },
+  await prismaBase.organization.upsert({
+    where: { id: DEFAULT_ORG_ID },
+    create: { id: DEFAULT_ORG_ID, slug: "pm-modern-academy", name: DEFAULT_SCHOOL.name, isDefault: true, aiDailyLimit: null },
     update: {},
   });
 
   if (!(await prisma.user.count())) {
     if (env.ADMIN_EMAIL && env.ADMIN_PASSWORD) {
-      await prisma.user.create({ data: { email: env.ADMIN_EMAIL.toLowerCase(), name: env.ADMIN_NAME, role: "OWNER", passwordHash: await hashPassword(env.ADMIN_PASSWORD) } });
+      const u = await prisma.user.create({ data: { email: env.ADMIN_EMAIL.toLowerCase(), name: env.ADMIN_NAME, role: "OWNER", isSuperAdmin: true, passwordHash: await hashPassword(env.ADMIN_PASSWORD) } });
+      await prisma.membership.create({ data: { userId: u.id, organizationId: DEFAULT_ORG_ID, role: "OWNER" } });
       logger.info({ email: env.ADMIN_EMAIL }, "created owner account from ADMIN_EMAIL/ADMIN_PASSWORD");
     } else {
       logger.warn("No users exist and ADMIN_EMAIL/ADMIN_PASSWORD are not set — set them in .env to create the first administrator");
     }
+  }
+  // The platform owner (ADMIN_EMAIL) is the super admin who creates organizations.
+  if (env.ADMIN_EMAIL) await prisma.user.updateMany({ where: { email: env.ADMIN_EMAIL.toLowerCase(), isSuperAdmin: false }, data: { isSuperAdmin: true } });
+
+  await withOrg(DEFAULT_ORG_ID, () => seedOrganization({ ...DEFAULT_SCHOOL, isDefault: true, notifyEmail: env.ADMIN_EMAIL }));
+  await seedPlatformProviders();
+}
+
+/** Starting data for an organization (run inside its context): profile, brand kit, posting times, hashtags, festivals. */
+export async function seedOrganization(o: { name: string; shortName?: string; city?: string; state?: string; pinCode?: string; locality?: string; board?: string; schoolType?: string; classesOffered?: string; audienceNotes?: string; isDefault?: boolean; notifyEmail?: string | null }) {
+  const { isDefault, notifyEmail, ...profile } = o;
+  if (!(await prisma.schoolProfile.findFirst())) {
+    await prisma.schoolProfile.create({ data: { ...profile, facilities: [], usps: [], languages: ["en", "hi", "hinglish"] } });
+  }
+  if (!(await prisma.brandKit.findFirst())) {
+    await prisma.brandKit.create({
+      data: {
+        tagline: isDefault ? "Strong roots. Modern wings." : null,
+        doList: ["speak to parents as partners", "be warm and respectful", "keep sentences short", `use local ${o.city ?? ""} context where natural`.replace("  ", " ")],
+        dontList: ["use fear or shame", "make unverified claims", "use slang that parents may find disrespectful", "overuse emojis or hashtags"],
+      },
+    });
   }
 
   if (!(await prisma.postingRule.count())) {
@@ -51,8 +68,11 @@ export async function bootstrap() {
     });
   }
 
-  for (const h of DEFAULT_HASHTAGS) {
-    await prisma.hashtag.upsert({ where: { tag: h.tag }, create: { tag: h.tag, group: h.group, categories: h.categories, weight: h.weight ?? 1 }, update: {} });
+  const brandTag = o.name.replace(/[^A-Za-z0-9 ]/g, "").split(/\s+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join("");
+  const tags = isDefault ? DEFAULT_HASHTAGS : [...DEFAULT_HASHTAGS.filter((h) => h.group !== "brand" && h.group !== "local"), { tag: brandTag, group: "brand", categories: [], weight: 10 }];
+  for (const h of tags) {
+    if (!h.tag) continue;
+    await prisma.hashtag.upsert({ where: { organizationId_tag: { organizationId: currentOrgId(), tag: h.tag } }, create: { tag: h.tag, group: h.group, categories: h.categories, weight: h.weight ?? 1 }, update: {} });
   }
 
   for (const o of OCCASIONS) {
@@ -62,6 +82,13 @@ export async function bootstrap() {
     }
   }
 
+  if (notifyEmail && !(await prisma.notificationChannel.count())) {
+    await prisma.notificationChannel.create({ data: { kind: "email", target: notifyEmail, events: [] } });
+  }
+}
+
+/** Platform-wide AI providers (organizationId = null): shared by every organization, capped per organization. */
+async function seedPlatformProviders() {
   // AI providers: built-in free providers always exist; keys from .env are imported once (encrypted).
   const providers: { capability: string; provider: string; label: string; key?: string; extra?: object; model?: string; priority: number; isFree: boolean; allowPaid: boolean; dailyLimit?: number; monthlyCostLimitUsd?: number; costPerUnitUsd?: number }[] = [
     { capability: "text", provider: "template", label: "Built-in templates (offline)", priority: 99, isFree: true, allowPaid: false },
@@ -83,7 +110,7 @@ export async function bootstrap() {
   if (env.PIXABAY_API_KEY) providers.push({ capability: "stock", provider: "pixabay", label: "Pixabay (free stock photos & video)", key: env.PIXABAY_API_KEY, priority: 1, isFree: true, allowPaid: false, dailyLimit: 1500 });
   if (env.AZURE_SPEECH_KEY && env.AZURE_SPEECH_REGION) providers.push({ capability: "voice", provider: "azure_tts", label: "Azure Speech (free F0, Indian voices)", key: env.AZURE_SPEECH_KEY, extra: { region: env.AZURE_SPEECH_REGION }, priority: 0, isFree: true, allowPaid: false, dailyLimit: 150 });
   for (const p of providers) {
-    const exists = await prisma.aiProviderConfig.findUnique({ where: { capability_provider_label: { capability: p.capability, provider: p.provider, label: p.label } } });
+    const exists = await prisma.aiProviderConfig.findFirst({ where: { organizationId: null, capability: p.capability, provider: p.provider, label: p.label } });
     if (exists) continue;
     await prisma.aiProviderConfig.create({
       data: {
@@ -93,7 +120,4 @@ export async function bootstrap() {
     });
   }
 
-  if (!(await prisma.notificationChannel.count()) && env.ADMIN_EMAIL) {
-    await prisma.notificationChannel.create({ data: { kind: "email", target: env.ADMIN_EMAIL, events: [] } });
-  }
 }
