@@ -6,7 +6,7 @@ import { hashPassword } from "./auth/password.js";
 import { DEFAULT_HASHTAGS } from "./content/hashtags.js";
 import { OCCASIONS } from "./content/occasions.js";
 import { istToUtc } from "./lib/time.js";
-import { currentOrgId, DEFAULT_ORG_ID, withOrg } from "./lib/tenant.js";
+import { DEFAULT_ORG_ID, withOrg } from "./lib/tenant.js";
 
 /** The first organization's school profile (PM Modern Academy). New organizations start from their own name. */
 const DEFAULT_SCHOOL = {
@@ -35,7 +35,9 @@ export async function bootstrap() {
   // The platform owner (ADMIN_EMAIL) is the super admin who creates organizations.
   if (env.ADMIN_EMAIL) await prisma.user.updateMany({ where: { email: env.ADMIN_EMAIL.toLowerCase(), isSuperAdmin: false }, data: { isSuperAdmin: true } });
 
-  await withOrg(DEFAULT_ORG_ID, () => seedOrganization({ ...DEFAULT_SCHOOL, isDefault: true, notifyEmail: env.ADMIN_EMAIL }));
+  const seed = () => withOrg(DEFAULT_ORG_ID, () => seedOrganization({ ...DEFAULT_SCHOOL, isDefault: true, notifyEmail: env.ADMIN_EMAIL }));
+  // On a fresh database the api and the worker seed at the same moment; the loser of a race simply re-checks.
+  await seed().catch(async (err) => { if ((err as { code?: string }).code !== "P2002") throw err; await new Promise((r) => setTimeout(r, 500)); await seed(); });
   await seedPlatformProviders();
 }
 
@@ -70,10 +72,8 @@ export async function seedOrganization(o: { name: string; shortName?: string; ci
 
   const brandTag = o.name.replace(/[^A-Za-z0-9 ]/g, "").split(/\s+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join("");
   const tags = isDefault ? DEFAULT_HASHTAGS : [...DEFAULT_HASHTAGS.filter((h) => h.group !== "brand" && h.group !== "local"), { tag: brandTag, group: "brand", categories: [], weight: 10 }];
-  for (const h of tags) {
-    if (!h.tag) continue;
-    await prisma.hashtag.upsert({ where: { organizationId_tag: { organizationId: currentOrgId(), tag: h.tag } }, create: { tag: h.tag, group: h.group, categories: h.categories, weight: h.weight ?? 1 }, update: {} });
-  }
+  // createMany + skipDuplicates: the api and the worker run this at the same time on a fresh database.
+  await prisma.hashtag.createMany({ data: tags.filter((h) => h.tag).map((h) => ({ tag: h.tag, group: h.group, categories: h.categories, weight: h.weight ?? 1 })), skipDuplicates: true });
 
   for (const o of OCCASIONS) {
     const exists = await prisma.campaign.findFirst({ where: { kind: "festival", name: o.name, startsAt: istToUtc(o.date, "00:00") } });

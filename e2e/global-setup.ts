@@ -11,7 +11,7 @@ export default async function globalSetup(config: FullConfig) {
   await page.fill("#email", process.env.E2E_EMAIL ?? "admin@pmma.local");
   await page.fill("#password", process.env.E2E_PASSWORD ?? "ChangeMe!2026");
   await page.click("button[type=submit]");
-  await page.waitForURL(`${baseURL}/`);
+  await page.waitForURL(/\/pm-modern-academy\/?$/);
   const health = await page.request.get(`${baseURL}/api/health/details`);
   const h = await health.json();
   if (h.meta?.mode !== "sandbox") throw new Error("E2E tests must run with META_MODE=sandbox (they publish test posts).");

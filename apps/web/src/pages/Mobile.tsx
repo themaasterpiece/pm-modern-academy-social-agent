@@ -1,3 +1,4 @@
+import { useOrgName } from "../components/OrgMark";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Bell, BellOff, CheckCircle2, LogOut, RefreshCw, Send, ShieldAlert, XCircle } from "lucide-react";
 import { useAuth } from "../lib/auth";
@@ -207,6 +208,7 @@ function PostCard({ post, highlight, onDone }: { post: any; highlight: boolean; 
 
 export function Mobile() {
   const { me, logout } = useAuth();
+  const orgName = useOrgName();
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
   const dayKey = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const q = useApi<any>("/api/posts?status=PENDING_APPROVAL,GENERATING&take=60", { refreshMs: 20000 });
@@ -219,7 +221,7 @@ export function Mobile() {
     <div className="min-h-dvh bg-slate-100 pb-10">
       <header className="sticky top-0 z-10 flex items-center gap-2 bg-navy-800 px-4 py-3 text-white shadow">
         <img src="/icon-192.png" alt="" className="size-8 rounded-lg" />
-        <div className="flex-1 leading-tight"><p className="text-[11px] uppercase tracking-wider text-white/70">PM Modern Academy</p><h1 className="text-lg font-semibold">Approvals {ready.length ? `(${ready.length})` : ""}</h1></div>
+        <div className="flex-1 leading-tight"><p className="text-[11px] uppercase tracking-wider text-white/70">{orgName}</p><h1 className="text-lg font-semibold">Approvals {ready.length ? `(${ready.length})` : ""}</h1></div>
         <button onClick={() => q.reload()} aria-label="Refresh" className="rounded-lg p-2 hover:bg-white/10"><RefreshCw className="size-5" /></button>
         <button onClick={() => logout()} aria-label="Sign out" className="rounded-lg p-2 hover:bg-white/10"><LogOut className="size-5" /></button>
       </header>

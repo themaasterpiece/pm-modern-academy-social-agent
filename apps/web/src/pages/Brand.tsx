@@ -32,14 +32,14 @@ function BrandForm() {
   const [f, setF] = useState<any>(null);
   const [pick, setPick] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
-  const { can } = useAuth();
+  const { can, reloadBranding } = useAuth();
   const { busy, run } = useAction();
   useEffect(() => { if (q.data) setF({ ...q.data, doList: q.data.doList.join("\n"), dontList: q.data.dontList.join("\n") }); }, [q.data]);
   if (!f) return <Loading />;
   const colors = ["primaryColor", "secondaryColor", "accentColor", "backgroundColor", "textColor"];
   const save = () => run(async () => {
     await api.put("/api/brand", { primaryColor: f.primaryColor, secondaryColor: f.secondaryColor, accentColor: f.accentColor, backgroundColor: f.backgroundColor, textColor: f.textColor, headingFont: f.headingFont, bodyFont: f.bodyFont, hindiFont: f.hindiFont, logoAssetId: f.logoAssetId ?? null, tagline: f.tagline || null, voiceTone: f.voiceTone, doList: lines(f.doList), dontList: lines(f.dontList), footerText: f.footerText || null, emojiPolicy: f.emojiPolicy });
-    q.reload();
+    q.reload(); reloadBranding();
     setPreview((await api.post("/api/studio/render", { template: "tip_card", size: "portrait", data: { headline: "Small habits, big futures", subtext: f.tagline || "Learning every day", label: "Parent tip", bullets: ["Read together daily", "Ask about their day"], cta: "Visit our campus" } })).preview);
   }, "Brand kit saved. New creatives use it.");
   return (
@@ -77,7 +77,7 @@ function BrandForm() {
 function SchoolForm() {
   const q = useApi<any>("/api/school");
   const [f, setF] = useState<any>(null);
-  const { can } = useAuth();
+  const { can, reloadBranding } = useAuth();
   const { busy, run } = useAction();
   useEffect(() => { if (q.data) setF({ ...q.data, facilities: (q.data.facilities ?? []).join("\n"), usps: (q.data.usps ?? []).join("\n") }); }, [q.data]);
   if (!f) return <Loading />;
@@ -90,6 +90,7 @@ function SchoolForm() {
       fbLocationId: n(f.fbLocationId), phone: n(f.phone), whatsapp: n(f.whatsapp), email: f.email || "", website: f.website || "", classesOffered: n(f.classesOffered), facilities: lines(f.facilities), usps: lines(f.usps),
       vision: n(f.vision), mission: n(f.mission), principalName: n(f.principalName), principalMessage: n(f.principalMessage), audienceNotes: n(f.audienceNotes),
     });
+    reloadBranding();
     q.reload();
   }, "School profile saved");
   return (

@@ -1,6 +1,10 @@
 import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { createBrowserRouter, Navigate, RouterProvider } from "react-router";
+import { createBrowserRouter, Navigate, RouterProvider, useLocation } from "react-router";
+import { BASENAME, IS_ADMIN_AREA } from "./lib/org";
+import { Invite } from "./pages/Invite";
+import { Admin } from "./pages/Admin";
+import { Welcome } from "./pages/Welcome";
 import "./index.css";
 import { AuthProvider, useAuth } from "./lib/auth";
 import { Layout } from "./components/Layout";
@@ -24,19 +28,29 @@ import { Users } from "./pages/Users";
 import { Upload } from "./pages/Upload";
 import { Mobile } from "./pages/Mobile";
 
-function Protected({ children, staffOk = false, next }: { children: ReactNode; staffOk?: boolean; next?: string }) {
+function Protected({ children, staffOk = false, keepPath = false }: { children: ReactNode; staffOk?: boolean; keepPath?: boolean }) {
   const { me, loading } = useAuth();
+  const loc = useLocation();
   if (loading) return <Loading />;
-  if (!me) return <Navigate to={staffOk ? "/login?next=/upload" : next ? `/login?next=${encodeURIComponent(next)}` : "/login"} replace />;
+  // Paths here are inside the organization's address (React Router basename), so "next" never repeats it.
+  if (!me) return <Navigate to={staffOk ? "/login?next=/upload" : keepPath ? `/login?next=${encodeURIComponent(loc.pathname + loc.search)}` : "/login"} replace />;
   // Staff uploaders only have the phone upload page.
   if (me.user.role === "UPLOADER" && !staffOk) return <Navigate to="/upload" replace />;
   return <>{children}</>;
 }
 
-const router = createBrowserRouter([
+const adminRouter = () => createBrowserRouter([
+  { path: "/login", element: <Login /> },
+  { path: "/", element: <Protected><Admin /></Protected> },
+  { path: "*", element: <Navigate to="/" replace /> },
+], { basename: BASENAME });
+
+const orgRouter = () => createBrowserRouter([
   { path: "/login", element: <Login /> },
   { path: "/upload", element: <Protected staffOk><Upload /></Protected> },
-  { path: "/m", element: <Protected next={window.location.pathname + window.location.search}><Mobile /></Protected> },
+  { path: "/m", element: <Protected keepPath><Mobile /></Protected> },
+  { path: "/invite/:token", element: <Invite /> },
+  { path: "/welcome", element: <Protected><Welcome /></Protected> },
   {
     path: "/",
     element: <Protected><Layout /></Protected>,
@@ -60,7 +74,9 @@ const router = createBrowserRouter([
       { path: "*", element: <Navigate to="/" replace /> },
     ],
   },
-]);
+], { basename: BASENAME });
+
+const router = IS_ADMIN_AREA ? adminRouter() : orgRouter();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

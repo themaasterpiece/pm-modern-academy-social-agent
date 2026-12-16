@@ -1,5 +1,6 @@
 import { Queue } from "bullmq";
 import { createRedis } from "../lib/redis.js";
+import { prisma } from "../lib/db.js";
 import { currentOrgId, hasOrgContext } from "../lib/tenant.js";
 
 export const QUEUE = { publish: "publish", generate: "generate", system: "system" } as const;
@@ -23,8 +24,14 @@ export async function enqueuePublish(jobId: string, attempt: number) {
   await getQueues().publish.add("publish", { jobId }, { jobId: `pub-${jobId}-${attempt}` });
 }
 
+/**
+ * Generation is the heavy work (AI calls, images, video). The worker takes jobs by priority, so an organization
+ * that already has many posts waiting doesn't hold up another organization's single post: each job's priority is
+ * how many of its own organization's posts are already being generated (fewer = sooner).
+ */
 export async function enqueueGenerate(postId: string, opts: { userId?: string; regenerate?: boolean } = {}) {
-  await getQueues().generate.add("generate", { postId, ...opts }, { jobId: `gen-${postId}-${Date.now()}` });
+  const waiting = await prisma.contentPost.count({ where: { status: "GENERATING", id: { not: postId } } }).catch(() => 0);
+  await getQueues().generate.add("generate", { postId, ...opts }, { jobId: `gen-${postId}-${Date.now()}`, priority: Math.min(1 + waiting, 2_000_000) });
 }
 
 export async function enqueueSystem(task: string, data: Record<string, unknown> = {}) {

@@ -1,3 +1,4 @@
+import { useOrgName } from "./OrgMark";
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, Heart, MessageCircle, Send, Bookmark, ThumbsUp, Share2, Globe } from "lucide-react";
 
@@ -47,7 +48,9 @@ export function InstagramPreview({ post, handle = "pmmodernacademy" }: { post: P
   );
 }
 
-export function FacebookPreview({ post, page = "PM Modern Academy" }: { post: PreviewPost; page?: string }) {
+export function FacebookPreview({ post, page: pageProp }: { post: PreviewPost; page?: string }) {
+  const orgName = useOrgName();
+  const page = pageProp ?? orgName;
   const tags = post.hashtags.slice(0, 3).join(" ");
   const caption = `${post.captionFacebook ?? post.captionInstagram ?? ""}${tags ? `\n\n${tags}` : ""}`;
   if (post.format === "STORY") return <div className="w-64"><Visual post={post} rounded="rounded-2xl" /><p className="mt-1 text-center text-xs text-slate-500">Facebook Story</p></div>;

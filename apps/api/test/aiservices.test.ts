@@ -235,7 +235,7 @@ describe("creatives with stock media and AI images", () => {
     expect(bg.origin).toBe("LICENSED_STOCK");
     expect(bg.licenseInfo).toMatch(/Pexels License.*Photo Maker.*pexels\.com\/photo/);
     expect(bg.tags).toEqual(expect.arrayContaining(["representative", "auto-stock"]));
-    expect(bg.description).toMatch(/does not show PM Modern Academy/);
+    expect(bg.description).toMatch(/does not show this school's students/);
     expect(calls.at(-1)!.kind).toBe("photo");
     expect(calls.at(-1)!.query.length).toBeGreaterThan(3);
     // The next post must exclude the id that was just used.

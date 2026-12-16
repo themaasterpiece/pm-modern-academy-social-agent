@@ -24,7 +24,7 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil((async () => {
     const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     for (const c of all) {
-      if (new URL(c.url).pathname.startsWith("/m")) { await c.focus(); return c.navigate(url); }
+      if (/^\/([a-z0-9-]+\/)?m$/.test(new URL(c.url).pathname)) { await c.focus(); return c.navigate(url); }
     }
     return self.clients.openWindow(url);
   })());

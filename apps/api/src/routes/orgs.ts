@@ -54,6 +54,18 @@ export async function orgPublicRoutes(app: FastifyInstance) {
     return reply.header("cache-control", "public, max-age=3600").type("image/png").send(png);
   });
 
+  /** Phone approval app (PWA) manifest for this organization: its name, its logo, and its own /<slug>/m start page. */
+  app.get("/manifest", async (req, reply) => {
+    if (!req.org) throw new AppError(404, "org_not_found", "This organization does not exist");
+    const b = await branding(req.org);
+    const icon = (size: number) => b.logoUrl ? { src: `/api/org/logo?org=${b.slug}&size=${size}`, sizes: `${size}x${size}`, type: "image/png", purpose: "any" } : { src: `/icon-${size}.png`, sizes: `${size}x${size}`, type: "image/png", purpose: "any maskable" };
+    return reply.header("cache-control", "no-cache").type("application/manifest+json").send({
+      name: `${b.name} · Approvals`, short_name: (b.shortName || b.name).slice(0, 12), description: `Approve ${b.name} social media posts from your phone.`,
+      id: `/${b.slug}/m`, start_url: `/${b.slug}/m`, scope: "/", display: "standalone", orientation: "portrait",
+      background_color: "#0B3D91", theme_color: b.primaryColor || "#0B3D91", icons: [icon(192), icon(512)],
+    });
+  });
+
   app.get("/invites/:token", async (req) => {
     const { token } = parse(z.object({ token: z.string().min(20).max(100) }), req.params);
     const inv = await prismaBase.invite.findUnique({ where: { tokenHash: sha256(token) }, include: { organization: true } });

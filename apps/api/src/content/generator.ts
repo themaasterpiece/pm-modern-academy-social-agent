@@ -64,7 +64,7 @@ async function stockPhoto(post: ContentPost, queries: string[], size: { width: n
       const asset = await saveMedia({
         data: r.data, mimeType: r.mimeType, origin: "LICENSED_STOCK",
         title: `Stock photo: ${query}`.slice(0, 200),
-        description: "Licensed stock photograph used as a representative image. It does not show PM Modern Academy students, staff or events.",
+        description: "Licensed stock photograph used as a representative image. It does not show this school's students, staff or events.",
         licenseInfo: stockLicence(r), aiProvider: r.provider, aiPrompt: query,
         tags: [label, post.category.toLowerCase(), "representative", "auto-stock", `stock:${r.externalId}`],
       });
@@ -222,7 +222,7 @@ async function stockClip(post: ContentPost, scene: string, minDurationSec: numbe
       const asset = await saveMedia({
         data: r.data, mimeType: r.mimeType.startsWith("video/") ? r.mimeType : "video/mp4", origin: "LICENSED_STOCK",
         title: `Stock clip: ${query}`.slice(0, 200), durationSec: r.durationSec, width: r.width, height: r.height,
-        description: "Licensed stock footage used as representative video. It does not show PM Modern Academy students, staff or events.",
+        description: "Licensed stock footage used as representative video. It does not show this school's students, staff or events.",
         licenseInfo: stockLicence(r), aiProvider: r.provider, aiPrompt: query,
         tags: [CATEGORY_LABEL[post.category].toLowerCase(), post.category.toLowerCase(), "representative", "auto-stock", `stock:${r.externalId}`],
       });

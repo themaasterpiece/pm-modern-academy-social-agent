@@ -174,3 +174,15 @@ describe("WhatsApp click-to-chat and Reel story", () => {
     for (const beat of ["HOOK", "CONTEXT", "EXPLANATION", "TAKEAWAY", "CTA", "voiceoverScript"]) expect(REEL_BRIEF).toContain(beat);
   });
 });
+
+describe("localize (other organizations' towns)", async () => {
+  const { localize } = await import("../src/lib/place.js");
+  it("leaves PM Modern Academy prompts unchanged", () => {
+    const t = "parents in Gaya, Bihar near Ashok Nagar; PM Modern Academy";
+    expect(localize(t, { name: "PM Modern Academy", city: "Gaya", locality: "Ashok Nagar", state: "Bihar", pinCode: "823001", board: "CBSE" })).toBe(t);
+  });
+  it("swaps the school, town and state for another organization", () => {
+    const out = localize("PM Modern Academy, a CBSE school in Ashok Nagar, Gaya, Bihar 823001. Gaya parents love Bodh Gaya.", { name: "Sunrise School", city: "Ranchi", locality: "Lalpur", state: "Jharkhand", pinCode: "834001", board: "ICSE" });
+    expect(out).toBe("Sunrise School, a ICSE school in Lalpur, Ranchi, Jharkhand, 834001. Ranchi parents love Bodh Gaya.");
+  });
+});

@@ -13,7 +13,11 @@ declare module "fastify" {
 export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/;
 
 /** Path segments that are app pages, never organization names. */
-export const RESERVED_SLUGS = new Set(["admin", "api", "media", "login", "invite", "privacy", "terms", "m", "upload", "assets", "static", "__sandbox", "l", "health"]);
+export const RESERVED_SLUGS = new Set([
+  "admin", "api", "media", "login", "invite", "welcome", "privacy", "data-deletion", "terms", "m", "upload", "assets", "static", "__sandbox", "l", "r", "health", "healthz",
+  // Old organization-less dashboard pages (they redirect to the default organization).
+  "approvals", "calendar", "studio", "competitors", "brand", "media-library", "integrations", "analytics", "admissions", "automation", "notifications", "publishing", "settings", "users",
+]);
 
 const cache = new Map<string, { org: Organization | null; at: number }>();
 export function forgetOrg(slug?: string) {

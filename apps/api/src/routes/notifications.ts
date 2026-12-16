@@ -1,3 +1,4 @@
+import { orgPath } from "../lib/orgInfo.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
@@ -75,7 +76,7 @@ export async function notificationRoutes(app: FastifyInstance) {
     const ch = await prisma.notificationChannel.findFirst({ where: { kind: "push", target: { contains: JSON.stringify(b.endpoint) } } });
     if (!ch) throw badRequest("This phone is not registered for alerts yet");
     const { sendPush } = await import("../notify/push.js");
-    await sendPush(ch.target, { event: "system", title: "Alerts are working ✅", body: "You'll get a notification like this when a post is ready for approval.", data: { url: "/m" } });
+    await sendPush(ch.target, { event: "system", title: "Alerts are working ✅", body: "You'll get a notification like this when a post is ready for approval.", data: { url: await orgPath("/m") } });
     return { ok: true };
   });
 

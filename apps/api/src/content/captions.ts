@@ -1,3 +1,4 @@
+import { currentPlace, LOCAL_ONLY_TOPICS, localizeDeep, placeIsOriginal } from "../lib/place.js";
 import { toIst } from "../lib/time.js";
 import { z } from "zod";
 import { ai } from "../ai/router.js";
@@ -74,8 +75,10 @@ async function contextBlocks(input: CopyInput) {
 
 /** Least-recently-used topic in the category. */
 async function pickTopic(category: ContentCategory, seed: string, month: number): Promise<Topic> {
-  const seasonal = TOPICS[category].filter((t) => !t.months || t.months.includes(month));
-  const topics = seasonal.length ? seasonal : TOPICS[category];
+  const place = await currentPlace();
+  const all = TOPICS[category].filter((t) => placeIsOriginal(place) || !LOCAL_ONLY_TOPICS.has(t.key)).map((t) => localizeDeep(t, place));
+  const seasonal = all.filter((t) => !t.months || t.months.includes(month));
+  const topics = seasonal.length ? seasonal : all;
   const used = await prisma.contentPost.findMany({ where: { category }, orderBy: { createdAt: "desc" }, take: topics.length * 2, select: { aiMeta: true } });
   const usedKeys = used.map((u) => (u.aiMeta as { topicKey?: string } | null)?.topicKey).filter(Boolean) as string[];
   const unused = topics.filter((t) => !usedKeys.includes(t.key));

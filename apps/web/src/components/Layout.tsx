@@ -1,8 +1,10 @@
+import { ORG } from "../lib/org";
+import { OrgLogo, useOrgName } from "./OrgMark";
 import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router";
 import {
   LayoutDashboard, CalendarDays, Sparkles, Search, Palette, Images, BarChart3, GraduationCap,
-  Workflow, Bell, ScrollText, Settings, Users, CheckSquare, OctagonX, PlayCircle, LogOut, Menu, Bot, Hand,
+  Workflow, Bell, ScrollText, Settings, Users, CheckSquare, OctagonX, PlayCircle, LogOut, Menu, Bot, Hand, Building2,
 } from "lucide-react";
 import { Facebook, Instagram } from "./BrandIcons";
 import { useAuth } from "../lib/auth";
@@ -31,6 +33,7 @@ const NAV = [
 
 export function Layout() {
   const { me, logout, can } = useAuth();
+  const orgName = useOrgName();
   const nav = useNavigate();
   const [open, setOpen] = useState(false);
   const status = useApi<any>("/api/publishing/status", { refreshMs: 20_000 });
@@ -48,13 +51,23 @@ export function Layout() {
     <div className="flex h-full">
       <aside className={`fixed inset-y-0 left-0 z-40 w-64 shrink-0 transform bg-navy-900 text-slate-200 transition lg:static lg:translate-x-0 ${open ? "translate-x-0" : "-translate-x-full"}`}>
         <div className="flex h-16 items-center gap-2.5 border-b border-white/10 px-4">
-          <img src="/favicon.svg" alt="" className="size-8" />
-          <div className="leading-tight">
-            <div className="text-sm font-semibold text-white">PM Modern Academy</div>
+          <OrgLogo className="size-8 bg-white/90 p-0.5" />
+          <div className="min-w-0 leading-tight">
+            <div className="truncate text-sm font-semibold text-white" title={orgName}>{orgName}</div>
             <div className="text-[11px] text-slate-400">Social media agent</div>
           </div>
         </div>
-        <nav className="h-[calc(100%-4rem)] overflow-y-auto p-2" aria-label="Main">
+        {(me?.user.isSuperAdmin || (me?.orgs?.length ?? 0) > 1) && (
+          <div className="space-y-1 border-b border-white/10 p-2">
+            {(me?.orgs?.length ?? 0) > 1 && (
+              <select aria-label="Switch organization" className="w-full rounded-md border-0 bg-white/10 px-2 py-1.5 text-xs text-white" value={ORG ?? ""} onChange={(e) => { window.location.href = `/${e.target.value}/`; }}>
+                {me!.orgs!.map((o) => <option key={o.slug} value={o.slug} className="text-slate-900">{o.name}</option>)}
+              </select>
+            )}
+            {me?.user.isSuperAdmin && <a href="/admin/" className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs text-saffron-400 hover:bg-white/5"><Building2 className="size-3.5" /> Organizations (platform admin)</a>}
+          </div>
+        )}
+        <nav className="h-[calc(100%-4rem)] overflow-y-auto p-2 pb-24" aria-label="Main">
           {NAV.map((n) => (
             <NavLink key={n.to} to={n.to} end={"end" in n} onClick={() => setOpen(false)}
               className={({ isActive }) => `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${isActive ? "bg-white/10 font-medium text-white" : "text-slate-300 hover:bg-white/5 hover:text-white"}`}>

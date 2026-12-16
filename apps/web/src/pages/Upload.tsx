@@ -1,3 +1,4 @@
+import { useOrgName } from "../components/OrgMark";
 import { useRef, useState } from "react";
 import { Camera, CheckCircle2, Clock, ImagePlus, LogOut, ShieldAlert, UploadCloud, XCircle } from "lucide-react";
 import { useAuth } from "../lib/auth";
@@ -36,6 +37,7 @@ function uploadOne(file: File, fields: Record<string, string>, csrf: string, onP
 
 export function Upload() {
   const { me, logout } = useAuth();
+  const orgName = useOrgName();
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<Item[]>([]);
@@ -88,7 +90,7 @@ export function Upload() {
   return (
     <div className="min-h-full bg-slate-50 pb-28">
       <header className="sticky top-0 z-10 flex items-center justify-between bg-navy-900 px-4 py-3 text-white">
-        <div><div className="font-semibold">PM Modern Academy</div><div className="text-xs text-white/70">Photo upload · {me?.user.name}</div></div>
+        <div><div className="font-semibold">{orgName}</div><div className="text-xs text-white/70">Photo upload · {me?.user.name}</div></div>
         <button className="flex items-center gap-1 text-sm text-white/80" onClick={() => logout()}><LogOut className="size-4" /> Sign out</button>
       </header>
 

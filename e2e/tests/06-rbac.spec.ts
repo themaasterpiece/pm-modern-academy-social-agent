@@ -10,7 +10,7 @@ test("a viewer can look but cannot approve, publish or stop", async ({ page, bro
   await v.goto("/login");
   await v.fill("#email", email); await v.fill("#password", "Viewer!Pass2026");
   await v.click("button[type=submit]");
-  await v.waitForURL(/\/$/);
+  await v.waitForURL(/\/pm-modern-academy\/?$/);
   await expect(v.getByTestId("stop-all")).toHaveCount(0);
   const me = await (await v.request.get("/api/auth/me")).json();
   const res = await v.request.post("/api/publishing/stop", { data: {}, headers: { "x-csrf-token": me.csrfToken } });

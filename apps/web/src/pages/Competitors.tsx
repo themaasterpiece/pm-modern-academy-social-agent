@@ -34,7 +34,7 @@ export function Competitors() {
         <div className="grid gap-4 md:grid-cols-3">
           <Card title="Coverage"><div className="text-3xl font-semibold">{sum.data.tracked}</div><p className="muted">schools tracked · {sum.data.withWebsite} websites · {sum.data.withInstagram} Instagram</p></Card>
           <Card title="Common content themes"><ul className="space-y-0.5 text-sm">{sum.data.topThemes.map((t: any) => <li key={t.theme}>{t.theme} <span className="text-slate-400">· {t.schools}</span></li>)}{!sum.data.topThemes.length && <li className="muted">No data yet</li>}</ul></Card>
-          <Card title="Opportunities for PM Modern Academy"><ul className="list-disc space-y-0.5 pl-4 text-sm">{sum.data.opportunities.map((o: string) => <li key={o}>{o}</li>)}{!sum.data.opportunities.length && <li className="muted">No data yet</li>}</ul></Card>
+          <Card title="Opportunities for us"><ul className="list-disc space-y-0.5 pl-4 text-sm">{sum.data.opportunities.map((o: string) => <li key={o}>{o}</li>)}{!sum.data.opportunities.length && <li className="muted">No data yet</li>}</ul></Card>
         </div>
       )}
       <Card title="Schools" pad={false}>

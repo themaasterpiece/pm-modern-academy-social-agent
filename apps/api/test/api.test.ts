@@ -300,7 +300,7 @@ describe("phone approvals", () => {
     const p = await generatePost(d.id);
     expect(p.status).toBe("PENDING_APPROVAL");
     const n = await prisma.notification.findFirst({ where: { event: "approval_needed", dedupeKey: { startsWith: `ready:${p.id}:` } } });
-    expect((n!.data as { url: string }).url).toBe(`/m?post=${p.id}`);
+    expect((n!.data as { url: string }).url).toBe(`/pm-modern-academy/m?post=${p.id}`);
   });
 
   it("keeps a list of WhatsApp numbers with names, normalised to +91, without duplicates", async () => {

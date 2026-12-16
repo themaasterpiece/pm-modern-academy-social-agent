@@ -1,4 +1,5 @@
 import { prisma } from "../lib/db.js";
+import { currentOrg, orgPath } from "../lib/orgInfo.js";
 import { logger } from "../lib/logger.js";
 import { emailConfigured, sendEmail } from "./email.js";
 import { payloadFor, sendPush } from "./push.js";
@@ -33,7 +34,7 @@ const senders: Record<string, ChannelSender> = {
     kind: "email",
     async send(target, n) {
       if (!emailConfigured() && process.env.NODE_ENV !== "test") throw new Error("SMTP not configured");
-      await sendEmail(target, `[PM Modern Academy Social] ${n.title}`, n.body);
+      await sendEmail(target, `[${(await currentOrg()).name} Social] ${n.title}`, n.body);
     },
   },
   whatsapp: {
@@ -60,6 +61,9 @@ export async function notify(n: NotifyInput): Promise<string | null> {
       const exists = await prisma.notification.findFirst({ where: { dedupeKey: n.dedupeKey } });
       if (exists) return null;
     }
+    // Links in phone and WhatsApp alerts open this organization's pages.
+    const d = (n.data ?? {}) as { postId?: string; url?: string };
+    if (d.url || d.postId) n = { ...n, data: { ...d, url: await orgPath(d.url ?? `/m?post=${encodeURIComponent(d.postId!)}`) } };
     const row = await prisma.notification.create({
       data: { event: n.event, severity: n.severity ?? "info", title: n.title, body: n.body, data: (n.data ?? undefined) as object | undefined, dedupeKey: n.dedupeKey },
     });
@@ -88,7 +92,7 @@ export async function sendTestTo(kind: string, target: string): Promise<{ ok: bo
   const sender = senders[kind];
   if (!sender) return { ok: false, message: `No sender for channel kind "${kind}"` };
   try {
-    await sender.send(target, { event: "system", title: "Test notification", body: "This is a test from the PM Modern Academy social media agent. If you received it, notifications are working." });
+    await sender.send(target, { event: "system", title: "Test notification", body: `This is a test from the ${(await currentOrg()).name} social media agent. If you received it, notifications are working.`, data: { url: await orgPath("/m") } });
     return { ok: true, message: "Sent" };
   } catch (err) {
     return { ok: false, message: (err as Error).message };

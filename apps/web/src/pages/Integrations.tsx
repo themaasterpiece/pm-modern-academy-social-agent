@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { MetaSetupGuide } from "../components/MetaSetupGuide";
 import { useParams, useSearchParams } from "react-router";
 import { Link2, RefreshCw, Unplug, ShieldCheck, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { Facebook, Instagram } from "../components/BrandIcons";
@@ -15,6 +16,7 @@ export function Integrations() {
   const q = useApi<any>("/api/meta/status");
   const { can } = useAuth();
   const { busy, run } = useAction();
+  const [guide, setGuide] = useState(false);
   useEffect(() => {
     if (sp.get("connected")) { toast(`Connected ${sp.get("connected")} account(s)`, "success"); setSp({}, { replace: true }); }
     if (sp.get("error")) { toast(`Facebook sign-in failed: ${sp.get("error")}`, "error"); setSp({}, { replace: true }); }
@@ -28,6 +30,7 @@ export function Integrations() {
 
   return (
     <div className="space-y-5">
+      <MetaSetupGuide open={guide} onClose={() => setGuide(false)} onConnect={connect} canConnect={can("integrations:manage") && s.configured} />
       <PageHeader title={`${P === "FACEBOOK" ? "Facebook" : "Instagram"} Integration`}
         subtitle={P === "FACEBOOK" ? "Connect the school's Facebook Page through Meta's official sign-in. Your Facebook password is never entered here." : "Instagram is connected through the Facebook Page it is linked to (Instagram Professional account required)."}
         actions={can("integrations:manage") && <>
@@ -44,7 +47,8 @@ export function Integrations() {
       {!s.publicUrlIsHttps && s.mode === "live" && <div className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><AlertTriangle className="size-4 shrink-0" /> PUBLIC_BASE_URL is {s.publicBaseUrl}. Instagram can only fetch images and videos from a public HTTPS address, so set it to the Cloudflare tunnel hostname.</div>}
 
       <Card title="Connected account">
-        {!accounts.length ? <Empty><Icon className="mx-auto mb-2 size-6 text-slate-400" />Not connected. Click “Connect with Facebook” and choose the PM Modern Academy Page{P === "INSTAGRAM" ? " that the Instagram account is linked to" : ""}.</Empty> : (
+        {!accounts.length ? <Empty><Icon className="mx-auto mb-2 size-6 text-slate-400" />Not connected. Click “Connect with Facebook” and choose your school’s Page{P === "INSTAGRAM" ? " that the Instagram account is linked to" : ""}.
+          <div className="mt-3"><button className="btn-secondary" onClick={() => setGuide(true)}>No Facebook Page or Instagram business account yet? Show me how</button></div></Empty> : (
           <div className="space-y-3">{accounts.map((a: any) => {
             const t = pageTok(a);
             return (

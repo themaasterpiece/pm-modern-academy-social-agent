@@ -1,3 +1,4 @@
+import { orgHref } from "../lib/org";
 import { useRef, useState } from "react";
 import { Upload, Trash2, ShieldAlert, Clock, CheckCircle2, Smartphone, ImagePlus } from "lucide-react";
 import { api, qs } from "../lib/api";
@@ -30,7 +31,7 @@ export function Media() {
         <button className={review ? "btn-primary" : "btn-secondary"} data-testid="review-filter" onClick={() => setReview(!review)}><Clock className="size-4" /> Waiting for review{pending.data ? ` (${pending.data.total})` : ""}</button>
         {q.data && <span className="self-center text-sm text-slate-500">{q.data.total} items</span>}
       </div>
-      <p className="mb-4 flex items-center gap-2 rounded-lg bg-sky-50 p-3 text-sm text-sky-900"><Smartphone className="size-4 shrink-0" /> Staff can upload photos from their phones at <b className="select-all">{window.location.origin}/upload</b>. Give them a login with the <b>uploader</b> role in User Management. Their photos wait here under "Waiting for review".</p>
+      <p className="mb-4 flex items-center gap-2 rounded-lg bg-sky-50 p-3 text-sm text-sky-900"><Smartphone className="size-4 shrink-0" /> Staff can upload photos from their phones at <b className="select-all">{window.location.origin}{orgHref("/upload")}</b>. Give them a login with the <b>uploader</b> role in User Management. Their photos wait here under "Waiting for review".</p>
       {!q.data ? <Loading /> : !q.data.items.length ? <Empty>No media yet. Upload real school photos (with consent) or generate creatives in the AI Studio.</Empty> : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6" data-testid="media-grid">
           {q.data.items.map((m: any) => (
@@ -84,7 +85,7 @@ function UploadModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
           {names.length > 0 && <span className="text-sm text-emerald-700" data-testid="chosen-files">{names.length} selected: {names.slice(0, 3).join(", ")}{names.length > 3 ? "…" : ""}</span>}
           <input ref={file} type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,audio/mpeg,audio/wav" className="sr-only" data-testid="upload-input" onChange={(e) => setNames(Array.from(e.target.files ?? []).map((x) => x.name))} />
         </label>
-        <Field label="What is it?"><select className="input" value={f.origin} onChange={(e) => setF({ ...f, origin: e.target.value })}><option value="REAL_SCHOOL_PHOTO">Real photo taken at PM Modern Academy</option><option value="LICENSED_STOCK">Licensed stock photo</option><option value="UPLOADED_OTHER">Logo, graphic or other</option></select></Field>
+        <Field label="What is it?"><select className="input" value={f.origin} onChange={(e) => setF({ ...f, origin: e.target.value })}><option value="REAL_SCHOOL_PHOTO">Real photo taken at our school</option><option value="LICENSED_STOCK">Licensed stock photo</option><option value="UPLOADED_OTHER">Logo, graphic or other</option></select></Field>
         <Field label="Title"><input className="input" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
         <Field label="Tags (comma separated)"><input className="input" value={f.tags} onChange={(e) => setF({ ...f, tags: e.target.value })} placeholder="library, sports day, logo" /></Field>
         {f.origin === "REAL_SCHOOL_PHOTO" && (

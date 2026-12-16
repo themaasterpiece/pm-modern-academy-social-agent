@@ -1,5 +1,6 @@
 import { prisma, prismaBase } from "../lib/db.js";
 import { currentOrgId, DEFAULT_ORG_ID } from "../lib/tenant.js";
+import { currentPlace, localize, localizeDeep } from "../lib/place.js";
 import { decrypt } from "../lib/crypto.js";
 import { logger } from "../lib/logger.js";
 import { istNow } from "../lib/time.js";
@@ -182,14 +183,19 @@ async function run<R extends { model: string; costUsd?: number }>(
 }
 
 export const ai = {
-  text<T>(req: TextRequest<T>): Promise<TextResult<T> & { provider: string }> {
+  async text<T>(req0: TextRequest<T>): Promise<TextResult<T> & { provider: string }> {
+    // Prompts mention the first school's town; other organizations get their own (no change for PM Modern Academy).
+    const place = await currentPlace();
+    const fb = req0.templateFallback;
+    const req: TextRequest<T> = { ...req0, system: localize(req0.system, place), prompt: localize(req0.prompt, place), templateFallback: fb ? () => localizeDeep(fb(), place) : undefined };
     return run("text", req.purpose, (p, ctx) => (p as TextProvider).generate(req, ctx), {
       requireWebSearch: req.webSearch,
       allowBuiltin: !!req.templateFallback,
     });
   },
   /** allowBuiltin: false skips the local brand-illustration fallback (used when stock photos come next). */
-  image(req: ImageRequest, opts: { allowBuiltin?: boolean } = {}): Promise<BinaryResult & { provider: string }> {
+  async image(req0: ImageRequest, opts: { allowBuiltin?: boolean } = {}): Promise<BinaryResult & { provider: string }> {
+    const req = { ...req0, prompt: localize(req0.prompt, await currentPlace()) };
     return run("image", req.purpose, (p, ctx) => (p as ImageProvider).generate(req, ctx), { allowBuiltin: opts.allowBuiltin });
   },
   video(req: VideoRequest): Promise<BinaryResult & { provider: string }> {
