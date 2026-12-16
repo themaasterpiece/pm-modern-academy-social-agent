@@ -3,6 +3,7 @@ import { prismaBase } from "../lib/db.js";
 import { AppError } from "../lib/errors.js";
 import { DEFAULT_ORG_ID, withOrg } from "../lib/tenant.js";
 import type { Organization, Role } from "../generated/prisma/client.js";
+import { isExpired } from "../lib/orgExpiry.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -59,10 +60,20 @@ export async function resolveOrg(req: FastifyRequest) {
     else if (req.user.isSuperAdmin) req.user = { ...req.user, role: "OWNER" as Role };
     else req.user = undefined;
   }
-  if (org.status !== "active" && !req.user?.isSuperAdmin && req.url.startsWith("/api/") && !req.url.startsWith("/api/org/")) {
+  const isSuper = !!req.user?.isSuperAdmin || !!req.sessionUser?.isSuperAdmin;
+  if (org.status === "archived" && !isSuper) throw new AppError(404, "org_not_found", "This organization does not exist");
+  if (org.status !== "active" && !isSuper && req.url.startsWith("/api/") && !req.url.startsWith("/api/org/")) {
     throw new AppError(403, "org_suspended", "This organization's account is paused. Please contact the platform administrator.");
   }
+  // After its paid period an organization is read-only: it can sign in and look, but not change anything.
+  if (isExpired(org) && !isSuper && WRITE_METHODS.has(req.method) && req.url.startsWith("/api/") && !READ_ONLY_EXEMPT.some((p) => req.url.startsWith(p))) {
+    throw new AppError(403, "org_expired", "This account has expired, so it is read-only. Please contact the platform administrator to renew it.");
+  }
 }
+
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+/** Still allowed when expired: signing in and out, changing one's own password, and the public organization pages. */
+const READ_ONLY_EXEMPT = ["/api/auth/", "/api/org/", "/api/admin/"];
 
 /** preValidation hook (callback style, so the context covers the handler): run the rest of the request as the organization. */
 export function runInOrg(req: FastifyRequest, _reply: FastifyReply, done: HookHandlerDoneFunction) {

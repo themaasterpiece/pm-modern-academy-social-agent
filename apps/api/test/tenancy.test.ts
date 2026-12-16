@@ -4,6 +4,8 @@ import { prisma, prismaBase } from "../src/lib/db.js";
 import { DEFAULT_ORG_ID, withOrg } from "../src/lib/tenant.js";
 import { getSettings, updateSettings } from "../src/lib/settings.js";
 import { blockReason, platformAllowance } from "../src/ai/router.js";
+import { DateTime } from "luxon";
+import { daysLeft, expiryReminders } from "../src/lib/orgExpiry.js";
 import { api, connectSandbox, createUser, login, startApp, stopApp, type Session } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -176,5 +178,72 @@ describe("suspension", () => {
     expect((await api({ ...superAdmin, org: SLUG }).get("/api/posts")).statusCode).toBe(200);
     expect((await api(superAdmin).patch(`/api/admin/orgs/${DEFAULT_ORG_ID}`, { status: "suspended" })).statusCode).toBe(400);
     await api(superAdmin).patch(`/api/admin/orgs/${orgB.id}`, { status: "active" });
+  });
+});
+
+describe("expiry", () => {
+  const day = (offset: number) => DateTime.now().setZone("Asia/Kolkata").plus({ days: offset }).toISODate()!;
+
+  it("only the super admin can set an expiry date; the main organization never expires", async () => {
+    expect((await api(ownerB).patch(`/api/admin/orgs/${orgB.id}`, { expiresAt: day(40) })).statusCode).toBe(403);
+    const r = await api(superAdmin).patch(`/api/admin/orgs/${orgB.id}`, { expiresAt: day(40) });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ expiresAt: day(40), expired: false, daysLeft: 40 });
+    expect((await api(superAdmin).patch(`/api/admin/orgs/${DEFAULT_ORG_ID}`, { expiresAt: day(40) })).statusCode).toBe(400);
+    expect((await api(superAdmin).patch(`/api/admin/orgs/${orgB.id}`, { expiresAt: "31-03-2027" })).statusCode).toBe(400);
+  });
+
+  it("reminds the organization and the platform owner 30 and 15 days before, once each", async () => {
+    const pmmaBefore = await withOrg(DEFAULT_ORG_ID, () => prisma.notification.count({ where: { dedupeKey: { startsWith: "org-expiry:" } } }));
+    expect((await expiryReminders()).sent).toEqual([]); // 40 days left: nothing yet
+    await api(superAdmin).patch(`/api/admin/orgs/${orgB.id}`, { expiresAt: day(30) });
+    expect((await expiryReminders()).sent).toEqual([`${SLUG}:30`]);
+    expect((await expiryReminders()).sent).toEqual([]); // not twice
+    const orgNote = await withOrg(orgB.id, () => prisma.notification.findFirst({ where: { dedupeKey: { startsWith: "org-expiry:" } }, orderBy: { createdAt: "desc" } }));
+    expect(orgNote?.title).toMatch(/expires in 30 days/);
+    const ownerNote = await withOrg(DEFAULT_ORG_ID, () => prisma.notification.findFirst({ where: { dedupeKey: { startsWith: "org-expiry:" } }, orderBy: { createdAt: "desc" } }));
+    expect(ownerNote?.title).toMatch(/Sunrise Public School expires in 30 days/);
+    // Not renewed: the 15-day reminder follows.
+    const in15 = DateTime.now().plus({ days: 15 }).toJSDate();
+    expect((await expiryReminders(in15)).sent).toEqual([`${SLUG}:15`]);
+    expect(await withOrg(DEFAULT_ORG_ID, () => prisma.notification.count({ where: { dedupeKey: { startsWith: "org-expiry:" } } }))).toBe(pmmaBefore + 2);
+    // Renewing (a new date) starts the reminders again.
+    await api(superAdmin).patch(`/api/admin/orgs/${orgB.id}`, { expiresAt: day(400) });
+    const o = await prismaBase.organization.findUnique({ where: { id: orgB.id } });
+    expect(o?.expiryNotice30At).toBeNull();
+    expect(daysLeft(o!.expiresAt!)).toBe(400);
+    expect((await expiryReminders()).sent).toEqual([]);
+  });
+
+  it("an expired organization is read-only for its team and stops posting; the super admin can still edit", async () => {
+    await prismaBase.organization.update({ where: { id: orgB.id }, data: { expiresAt: new Date(Date.now() - 60_000) } });
+    const { forgetOrg } = await import("../src/auth/org.js");
+    forgetOrg(SLUG);
+    expect((await api(ownerB).get("/api/posts")).statusCode).toBe(200);
+    const me = (await api(ownerB).get("/api/auth/me")).json();
+    expect(me.org).toMatchObject({ expired: true });
+    const w = await api(ownerB).put("/api/school", { name: "Changed" });
+    expect(w.statusCode).toBe(403);
+    expect(w.json().error).toBe("org_expired");
+    expect((await api({ ...superAdmin, org: SLUG }).get("/api/school")).statusCode).toBe(200);
+    const { liveOrgWhere } = await import("../src/lib/orgExpiry.js");
+    const live = await prismaBase.organization.findMany({ where: liveOrgWhere(), select: { id: true } });
+    expect(live.map((x) => x.id)).not.toContain(orgB.id);
+    expect((await expiryReminders()).sent).toEqual([`${SLUG}:end`]);
+    await api(superAdmin).patch(`/api/admin/orgs/${orgB.id}`, { expiresAt: null });
+    forgetOrg(SLUG);
+  });
+});
+
+describe("deleting an organization", () => {
+  it("needs the super admin and the typed address; the address then stops working", async () => {
+    const r = await api(superAdmin).post("/api/admin/orgs", { name: "Temp School" });
+    const id = r.json().org.id;
+    expect((await api(ownerB).del(`/api/admin/orgs/${id}`, { confirmSlug: "temp-school" })).statusCode).toBe(403);
+    expect((await api(superAdmin).del(`/api/admin/orgs/${id}`, { confirmSlug: "wrong" })).statusCode).toBe(400);
+    expect((await api(superAdmin).del(`/api/admin/orgs/${DEFAULT_ORG_ID}`, { confirmSlug: "pm-modern-academy" })).statusCode).toBe(400);
+    expect((await api(superAdmin).del(`/api/admin/orgs/${id}`, { confirmSlug: "temp-school" })).statusCode).toBe(200);
+    expect((await api(superAdmin).get("/api/admin/orgs")).json().map((o: { id: string }) => o.id)).not.toContain(id);
+    expect((await app.inject({ method: "GET", url: "/api/org/branding?org=temp-school" })).statusCode).toBe(404);
   });
 });

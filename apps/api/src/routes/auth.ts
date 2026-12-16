@@ -4,6 +4,7 @@ import { prisma } from "../lib/db.js";
 import { AppError } from "../lib/errors.js";
 import { audit } from "../lib/audit.js";
 import { createSession, destroySession, requireAuth } from "../auth/session.js";
+import { daysLeft, expiryDate, isExpired } from "../lib/orgExpiry.js";
 import { hashPassword, passwordProblems, verifyPassword } from "../auth/password.js";
 import { ROLE_PERMISSIONS } from "../auth/permissions.js";
 import { parse } from "./_util.js";
@@ -59,6 +60,6 @@ export async function authRoutes(app: FastifyInstance) {
   });
 }
 
-function orgDto(o?: { id: string; slug: string; name: string; status: string } | null) {
-  return o ? { id: o.id, slug: o.slug, name: o.name, status: o.status } : null;
+function orgDto(o?: { id: string; slug: string; name: string; status: string; expiresAt?: Date | null } | null) {
+  return o ? { id: o.id, slug: o.slug, name: o.name, status: o.status, expiresAt: expiryDate(o.expiresAt), expired: isExpired(o), daysLeft: o.expiresAt ? daysLeft(o.expiresAt) : null } : null;
 }

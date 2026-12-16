@@ -917,6 +917,12 @@ model Organization {
   isDefault    Boolean  @default(false) // the first organization (PM Modern Academy); legacy URLs go here
   /// Daily AI calls allowed on the platform's shared keys (null = no cap). An organization's own keys are not capped.
   aiDailyLimit Int?     @default(200)
+  /// End of the paid period (null = never expires). After it the organization's pages are read-only and nothing is posted.
+  expiresAt          DateTime? @db.Timestamptz(3)
+  /// When the 30-day, 15-day and "expired" reminders were sent for the current expiresAt (cleared when it changes).
+  expiryNotice30At   DateTime? @db.Timestamptz(3)
+  expiryNotice15At   DateTime? @db.Timestamptz(3)
+  expiryNoticeEndAt  DateTime? @db.Timestamptz(3)
   createdAt    DateTime @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime @updatedAt @db.Timestamptz(3)
 

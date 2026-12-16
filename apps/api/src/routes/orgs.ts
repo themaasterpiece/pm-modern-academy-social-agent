@@ -15,6 +15,9 @@ import { DEFAULT_ORG_ID, withOrg } from "../lib/tenant.js";
 import { seedOrganization } from "../bootstrap.js";
 import { idParam, parse } from "./_util.js";
 import type { Organization } from "../generated/prisma/client.js";
+import { daysLeft, expiryDate, expiryFromDate, isExpired } from "../lib/orgExpiry.js";
+
+const dateField = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date like 2027-03-31");
 
 const INVITE_DAYS = 7;
 const base = () => env.APP_BASE_URL.replace(/\/$/, "");
@@ -119,6 +122,8 @@ const createOrgBody = z.object({
   state: z.string().trim().max(80).optional(),
   aiDailyLimit: z.number().int().min(0).max(100000).nullable().optional(),
   adminEmail: z.string().email().optional(),
+  /** Last day of the paid period (India time); empty or null = never expires. */
+  expiresAt: dateField.nullable().optional(),
 });
 
 async function orgRow(o: Organization) {
@@ -131,6 +136,7 @@ async function orgRow(o: Organization) {
   ]);
   return {
     id: o.id, slug: o.slug, name: o.name, status: o.status, isDefault: o.isDefault, aiDailyLimit: o.aiDailyLimit, createdAt: o.createdAt,
+    expiresAt: expiryDate(o.expiresAt), expired: isExpired(o), daysLeft: o.expiresAt ? daysLeft(o.expiresAt) : null,
     url: orgUrl(o.slug), members, owners: owners.map((m) => m.user), accounts, publishedPosts: posts, pendingInvite: invite,
   };
 }
@@ -156,7 +162,7 @@ export async function adminRoutes(app: FastifyInstance) {
     if (!SLUG_RE.test(slug) || slug.length < 3) throw badRequest("The web address must be 3–50 letters, numbers or dashes");
     if (RESERVED_SLUGS.has(slug)) throw badRequest(`"${slug}" is reserved. Choose another web address.`);
     if (await prismaBase.organization.findUnique({ where: { slug } })) throw new AppError(409, "slug_taken", `"${slug}" is already used by another organization`);
-    const org = await prismaBase.organization.create({ data: { slug, name: b.name, ...(b.aiDailyLimit !== undefined ? { aiDailyLimit: b.aiDailyLimit } : {}) } });
+    const org = await prismaBase.organization.create({ data: { slug, name: b.name, ...(b.aiDailyLimit !== undefined ? { aiDailyLimit: b.aiDailyLimit } : {}), ...(b.expiresAt ? { expiresAt: expiryFromDate(b.expiresAt) } : {}) } });
     forgetOrg(slug);
     await withOrg(org.id, () => seedOrganization({ name: b.name, city: b.city, state: b.state, notifyEmail: b.adminEmail ?? null }));
     const invite = await newInvite(org.id, slug, req.sessionUser!.id, b.adminEmail);
@@ -166,15 +172,42 @@ export async function adminRoutes(app: FastifyInstance) {
 
   app.patch("/orgs/:id", async (req) => {
     const { id } = parse(idParam, req.params);
-    const b = parse(z.object({ name: z.string().trim().min(2).max(120).optional(), status: z.enum(["active", "suspended", "archived"]).optional(), aiDailyLimit: z.number().int().min(0).max(100000).nullable().optional() }), req.body);
+    const b = parse(z.object({ name: z.string().trim().min(2).max(120).optional(), status: z.enum(["active", "suspended", "archived"]).optional(), aiDailyLimit: z.number().int().min(0).max(100000).nullable().optional(), expiresAt: dateField.nullable().optional() }), req.body);
     const org = await prismaBase.organization.findUnique({ where: { id } });
-    if (!org) throw new AppError(404, "not_found", "Organization not found");
+    if (!org || org.status === "archived") throw new AppError(404, "not_found", "Organization not found");
     if (org.id === DEFAULT_ORG_ID && b.status && b.status !== "active") throw badRequest("The main organization cannot be paused or archived");
-    const row = await prismaBase.organization.update({ where: { id }, data: b });
+    if (org.id === DEFAULT_ORG_ID && b.expiresAt) throw badRequest("The main organization does not expire");
+    const { expiresAt, ...rest } = b;
+    const data: Record<string, unknown> = { ...rest };
+    if (expiresAt !== undefined) {
+      const next = expiresAt ? expiryFromDate(expiresAt) : null;
+      // A new date (renewal) starts the reminders again.
+      if ((next?.getTime() ?? null) !== (org.expiresAt?.getTime() ?? null)) Object.assign(data, { expiresAt: next, expiryNotice30At: null, expiryNotice15At: null, expiryNoticeEndAt: null });
+    }
+    const row = await prismaBase.organization.update({ where: { id }, data });
     forgetOrg(org.slug);
     // Paused or archived organizations stop posting: the dispatcher only serves active ones.
     await audit({ userId: req.sessionUser!.id, action: "org.updated", entityType: "organization", entityId: id, details: b });
     return orgRow(row);
+  });
+
+  /**
+   * Deletes an organization: its address stops working at once, its team can no longer sign in to it, nothing
+   * is posted, and it leaves the list. Its data is kept (not erased), so a mistake can be undone from the database.
+   * The caller must type the organization's web address to confirm.
+   */
+  app.delete("/orgs/:id", async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ confirmSlug: z.string() }), req.body ?? {});
+    const org = await prismaBase.organization.findUnique({ where: { id } });
+    if (!org || org.status === "archived") throw new AppError(404, "not_found", "Organization not found");
+    if (org.isDefault || org.id === DEFAULT_ORG_ID) throw badRequest("The main organization cannot be deleted");
+    if (b.confirmSlug.trim().toLowerCase() !== org.slug) throw badRequest(`Type ${org.slug} to confirm`);
+    await prismaBase.organization.update({ where: { id }, data: { status: "archived" } });
+    await prismaBase.invite.updateMany({ where: { organizationId: id, usedAt: null }, data: { expiresAt: new Date() } });
+    forgetOrg(org.slug);
+    await audit({ userId: req.sessionUser!.id, action: "org.deleted", entityType: "organization", entityId: id, details: { slug: org.slug, name: org.name } });
+    return { ok: true };
   });
 
   app.post("/orgs/:id/invites", async (req) => {

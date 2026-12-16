@@ -5,7 +5,7 @@ import { applyBranding, ORG, type Branding } from "./org";
 export interface OrgRef { slug: string; name: string }
 export interface Me {
   user: { id: string; email: string; name: string; role: string; isSuperAdmin?: boolean };
-  org?: { id: string; slug: string; name: string; status: string } | null;
+  org?: { id: string; slug: string; name: string; status: string; expiresAt?: string | null; expired?: boolean; daysLeft?: number | null } | null;
   orgs?: OrgRef[];
   permissions: string[];
   csrfToken: string;

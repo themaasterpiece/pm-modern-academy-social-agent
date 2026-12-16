@@ -64,7 +64,7 @@ export function api(s: Session) {
     post: (url: string, body: unknown = {}, opts?: { csrf?: boolean }) => call("POST", url, body, opts),
     put: (url: string, body: unknown = {}) => call("PUT", url, body),
     patch: (url: string, body: unknown = {}) => call("PATCH", url, body),
-    del: (url: string) => call("DELETE", url),
+    del: (url: string, body?: unknown) => call("DELETE", url, body),
   };
 }
 
