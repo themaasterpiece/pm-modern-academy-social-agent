@@ -53,6 +53,18 @@ describe("publishing to Facebook and Instagram (sandbox Graph API)", () => {
     expect(p.caption).toContain("#Gaya");
   });
 
+  it("posts the first comment and Instagram alt text when the post has them", async () => {
+    const post = await readyPost({ platforms: ["INSTAGRAM", "FACEBOOK"] });
+    await prisma.contentPost.update({ where: { id: post.id }, data: { firstComment: "WhatsApp us for a campus visit", altText: "Children in a science lab" } });
+    await schedulePublishing(post.id);
+    await run();
+    const jobs = await prisma.publishingJob.findMany({ where: { postId: post.id } });
+    expect(jobs.map((j) => `${j.status} ${j.lastError ?? ""}`)).toEqual(["SUCCEEDED ", "SUCCEEDED "]);
+    const comments = (sandbox as unknown as { comments?: { on: string; message: string }[] }).comments ?? [];
+    const mine = comments.filter((c) => jobs.some((j) => j.externalId === c.on));
+    expect(mine.map((c) => c.message)).toEqual(["WhatsApp us for a campus visit", "WhatsApp us for a campus visit"]);
+  });
+
   it("does not publish before the scheduled time", async () => {
     const post = await readyPost({ at: new Date(Date.now() + 3600_000) });
     await schedulePublishing(post.id);

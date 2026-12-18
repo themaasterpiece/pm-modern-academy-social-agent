@@ -43,7 +43,7 @@ export const TENANT_MODELS = new Set([
   "AuditLog", "SchoolProfile", "ApprovedFact", "BrandKit", "BrandAsset", "SocialAccount", "OAuthToken", "OAuthState",
   "ContentCalendar", "CalendarSlot", "PostingRule", "ContentPost", "MediaAsset", "GenerationJob", "PublishingJob",
   "Competitor", "AnalyticsSnapshot", "StrategyInsight", "Hashtag", "Campaign", "AdmissionCampaign", "Enquiry",
-  "TrackedLink", "NotificationChannel", "Notification", "AiUsage",
+  "TrackedLink", "NotificationChannel", "Notification", "AiUsage", "ProJob",
 ]);
 
 /** Child tables reached through a parent: scoped by a relation filter on that parent. */
@@ -53,6 +53,7 @@ export const CHILD_MODELS: Record<string, string> = {
   PublishingAttempt: "job",
   CompetitorObservation: "competitor",
   CompetitorPost: "competitor",
+  ProTask: "job",
   AdmissionClass: "campaign",
   LinkClick: "link",
 };

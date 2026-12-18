@@ -1,7 +1,7 @@
 import { prisma, prismaBase } from "../lib/db.js";
 import { currentOrgId, DEFAULT_ORG_ID } from "../lib/tenant.js";
 import { currentPlace, localize, localizeDeep } from "../lib/place.js";
-import { decrypt } from "../lib/crypto.js";
+import { decrypt, sha256 } from "../lib/crypto.js";
 import { logger } from "../lib/logger.js";
 import { istNow } from "../lib/time.js";
 import { notify } from "../notify/index.js";
@@ -40,6 +40,7 @@ export const IMAGE_PROVIDERS: Record<string, ImageProvider> = {
   local_render: localRenderImageProvider,
   replicate: replicateImageProvider,
   fal: falImageProvider,
+  fal_image: falImageProvider,
   stability: stabilityImageProvider,
   together_image: { name: "together_image", generate: (req, ctx) => openaiCompatImageProvider.generate(req, { ...ctx, extra: { baseUrl: "https://api.together.xyz/v1", ...ctx.extra } }) },
   custom_image: { name: "custom_image", generate: (req, ctx) => openaiCompatImageProvider.generate(req, ctx) },
@@ -48,6 +49,7 @@ export const VIDEO_PROVIDERS: Record<string, VideoProvider> = {
   local_ffmpeg: localFfmpegVideoProvider,
   replicate: replicateVideoProvider,
   fal: falVideoProvider,
+  fal_video: falVideoProvider,
   custom_video: { name: "custom_video", generate: (req, ctx) => ((ctx.extra?.host as string) ?? "").toLowerCase().includes("fal") ? falVideoProvider.generate(req, ctx) : replicateVideoProvider.generate(req, ctx) },
 };
 export const VOICE_PROVIDERS: Record<string, VoiceProvider> = {
@@ -85,7 +87,8 @@ async function candidates(cap: Capability): Promise<Candidate[]> {
     orderBy: { priority: "asc" },
   });
   configs.sort((a, b) => Number(a.organizationId === null) - Number(b.organizationId === null) || a.priority - b.priority);
-  const list: Candidate[] = configs.map((c) => ({ config: c, name: c.provider }));
+  // Keys added from Pro Studio (extra.proOnly) are reserved for Pro jobs, so everyday posts never spend them.
+  const list: Candidate[] = configs.filter((c) => (c.extra as Record<string, unknown> | null)?.proOnly !== "true").map((c) => ({ config: c, name: c.provider }));
   // The offline/built-in provider is always the last resort (free, no key).
   const builtin = BUILTIN_DEFAULT[cap];
   if (builtin && !list.some((c) => c.name === builtin)) list.push({ config: null, name: builtin });
@@ -145,6 +148,30 @@ function ctxFor(c: AiProviderConfig | null): ProviderContext {
   };
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Rate-limit (429) or overload (503) errors that a short wait can fix. Daily quotas are not retried: the next provider is used. */
+export function retryDelayMs(msg: string, attempt: number): number | null {
+  if (!/HTTP (429|503)|RESOURCE_EXHAUSTED|UNAVAILABLE|rate.?limit|overloaded/i.test(msg)) return null;
+  if (/per ?day|PerDay|daily/i.test(msg)) return null;
+  const hinted = msg.match(/retry(?:Delay|-after)?["':\s]*"?(\d+(?:\.\d+)?)s/i)?.[1];
+  const base = hinted ? Number(hinted) * 1000 : 2000 * 3 ** attempt;
+  return Math.min(base, 20_000) + Math.floor(Math.random() * 500);
+}
+
+/** Calls a provider, waiting and retrying up to twice on rate-limit or overload errors (exponential backoff). */
+async function withBackoff<R>(fn: () => Promise<R>): Promise<R> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const wait = attempt < 2 ? retryDelayMs((err as Error).message ?? "", attempt) : null;
+      if (wait == null || process.env.NODE_ENV === "test") throw err;
+      await sleep(wait);
+    }
+  }
+}
+
 async function run<R extends { model: string; costUsd?: number }>(
   cap: Capability,
   purpose: string,
@@ -175,7 +202,7 @@ async function run<R extends { model: string; costUsd?: number }>(
     }
     const started = Date.now();
     try {
-      const result = await call(provider, ctxFor(cand.config), cand.name);
+      const result = await withBackoff(() => call(provider, ctxFor(cand.config), cand.name));
       const r = result as R & { inputTokens?: number; outputTokens?: number };
       await prisma.aiUsage.create({
         data: {
@@ -200,6 +227,21 @@ async function run<R extends { model: string; costUsd?: number }>(
 
 export const ai = {
   async text<T>(req0: TextRequest<T>): Promise<TextResult<T> & { provider: string }> {
+    // Research answers are cached (default 24 h) so a quota error never repeats work done recently.
+    const cacheKey = req0.cacheTtlHours ? `ai:${currentOrgId()}:${sha256(`${req0.purpose}|${req0.system}|${req0.prompt}`)}` : null;
+    if (cacheKey) {
+      const hit = await prismaBase.aiCache.findUnique({ where: { key: cacheKey } });
+      if (hit && hit.expiresAt > new Date()) return hit.value as unknown as TextResult<T> & { provider: string };
+    }
+    const result = await ai.textUncached(req0);
+    if (cacheKey) {
+      const value = { text: result.text, json: result.json, model: result.model, provider: result.provider, citations: result.citations } as object;
+      const expiresAt = new Date(Date.now() + req0.cacheTtlHours! * 3600_000);
+      await prismaBase.aiCache.upsert({ where: { key: cacheKey }, create: { key: cacheKey, value, expiresAt }, update: { value, expiresAt } }).catch(() => null);
+    }
+    return result;
+  },
+  async textUncached<T>(req0: TextRequest<T>): Promise<TextResult<T> & { provider: string }> {
     // Prompts mention the first school's town; other organizations get their own (no change for PM Modern Academy).
     const place = await currentPlace();
     const fb = req0.templateFallback;

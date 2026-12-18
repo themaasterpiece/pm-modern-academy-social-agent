@@ -5,6 +5,7 @@ import { NavLink, Outlet, useNavigate } from "react-router";
 import {
   LayoutDashboard, CalendarDays, Sparkles, Search, Palette, Images, BarChart3, GraduationCap,
   Workflow, Bell, ScrollText, Settings, Users, CheckSquare, OctagonX, PlayCircle, LogOut, Menu, Bot, Hand, Building2,
+  Crown, ChevronDown, Clapperboard, ListVideo, Coins, SlidersHorizontal, Lock,
 } from "lucide-react";
 import { Facebook, Instagram } from "./BrandIcons";
 import { useAuth } from "../lib/auth";
@@ -30,6 +31,48 @@ const NAV = [
   { to: "/settings", label: "Settings", icon: Settings },
   { to: "/users", label: "User Management", icon: Users },
 ] as const;
+
+/** One entry per address, whatever happens to NAV later (the menu once showed items twice). */
+export function uniqueNav<T extends { to: string }>(items: readonly T[]): T[] {
+  return items.filter((n, i) => items.findIndex((x) => x.to === n.to) === i);
+}
+
+const PRO_NAV = [
+  { to: "/pro", label: "Create", icon: Clapperboard, end: true },
+  { to: "/pro/jobs", label: "Jobs & renders", icon: ListVideo },
+  { to: "/pro/providers", label: "Pro providers & costs", icon: Coins },
+  { to: "/pro/settings", label: "Pro settings", icon: SlidersHorizontal },
+] as const;
+
+const navClass = ({ isActive }: { isActive: boolean }) => `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${isActive ? "bg-white/10 font-medium text-white" : "text-slate-300 hover:bg-white/5 hover:text-white"}`;
+
+/** "★ Pro Studio" group: a submenu that opens on click. Locked (but visible, with the price) on the Basic plan. */
+function ProNav({ onNavigate }: { onNavigate: () => void }) {
+  const pro = useApi<any>("/api/pro/status");
+  const { me } = useAuth();
+  const here = typeof window !== "undefined" && /\/pro(\/|$)/.test(window.location.pathname);
+  const [open, setOpen] = useState(here);
+  const unlocked = pro.data?.active || me?.user.isSuperAdmin;
+  return (
+    <div className="my-1 rounded-lg border border-amber-400/20 bg-amber-400/5">
+      <button type="button" aria-expanded={open} data-testid="pro-menu" onClick={() => setOpen(!open)} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-amber-200 hover:bg-white/5">
+        <Crown className="size-4 shrink-0 text-amber-300" />
+        <span className="flex-1 text-left font-medium">Pro Studio</span>
+        {!unlocked && <Lock className="size-3.5 text-amber-300/70" />}
+        <ChevronDown className={`size-4 transition ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <div className="space-y-0.5 pb-1 pl-3" role="group" aria-label="Pro Studio">
+          {PRO_NAV.map((n) => (
+            <NavLink key={n.to} to={n.to} end={"end" in n} onClick={onNavigate} className={navClass}>
+              <n.icon className="size-4 shrink-0" /><span className="flex-1">{n.label}</span>
+            </NavLink>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function Layout() {
   const { me, logout, can } = useAuth();
@@ -68,13 +111,15 @@ export function Layout() {
           </div>
         )}
         <nav className="h-[calc(100%-4rem)] overflow-y-auto p-2 pb-24" aria-label="Main">
-          {NAV.map((n) => (
-            <NavLink key={n.to} to={n.to} end={"end" in n} onClick={() => setOpen(false)}
-              className={({ isActive }) => `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${isActive ? "bg-white/10 font-medium text-white" : "text-slate-300 hover:bg-white/5 hover:text-white"}`}>
-              <n.icon className="size-4 shrink-0" />
-              <span className="flex-1">{n.label}</span>
-              {"badge" in n && counts[n.badge] > 0 && <span className="rounded-full bg-saffron-500 px-1.5 text-[11px] font-semibold text-navy-900">{counts[n.badge]}</span>}
-            </NavLink>
+          {uniqueNav(NAV).map((n) => (
+            <div key={n.to}>
+              <NavLink to={n.to} end={"end" in n} onClick={() => setOpen(false)} className={navClass}>
+                <n.icon className="size-4 shrink-0" />
+                <span className="flex-1">{n.label}</span>
+                {"badge" in n && counts[n.badge] > 0 && <span className="rounded-full bg-saffron-500 px-1.5 text-[11px] font-semibold text-navy-900">{counts[n.badge]}</span>}
+              </NavLink>
+              {n.to === "/studio" && <ProNav onNavigate={() => setOpen(false)} />}
+            </div>
           ))}
         </nav>
       </aside>

@@ -24,6 +24,7 @@ export default defineConfig({
       ADMIN_PASSWORD: "Owner!Pass2026",
       DISABLE_REPEATABLE_JOBS: "true",
       LOG_LEVEL: "warn",
+      FAL_QUEUE_URL: "http://127.0.0.1:3997",
     },
   },
 });

@@ -21,7 +21,7 @@ export function Admin() {
   const [create, setCreate] = useState(false);
   const blank = { name: "", slug: "", city: "", state: "", adminEmail: "", aiDailyLimit: "200", expiresAt: "" };
   const [f, setF] = useState(blank);
-  const [edit, setEdit] = useState<{ id: string; name: string; expiresAt: string; aiDailyLimit: string; isDefault: boolean } | null>(null);
+  const [edit, setEdit] = useState<{ id: string; name: string; expiresAt: string; aiDailyLimit: string; isDefault: boolean; plan: string; proPriceMonthly: string; proUntil: string } | null>(null);
   const [del, setDel] = useState<{ id: string; name: string; slug: string; typed: string } | null>(null);
   const [slugTouched, setSlugTouched] = useState(false);
   const [link, setLink] = useState<{ org: string; url: string } | null>(null);
@@ -42,7 +42,7 @@ export function Admin() {
   const invite = (o: any) => run(async () => { const r = await api.post(`/api/admin/orgs/${o.id}/invites`, {}); setLink({ org: o.name, url: r.url }); q.reload(); });
   const setStatus = (o: any, status: string) => run(async () => { await api.patch(`/api/admin/orgs/${o.id}`, { status }); q.reload(); }, status === "active" ? "Organization resumed" : status === "suspended" ? "Organization paused: it stops posting" : "Organization archived");
   const saveEdit = () => edit && run(async () => {
-    await api.patch(`/api/admin/orgs/${edit.id}`, { name: edit.name, aiDailyLimit: edit.aiDailyLimit === "" ? null : Number(edit.aiDailyLimit), ...(edit.isDefault ? {} : { expiresAt: edit.expiresAt || null }) });
+    await api.patch(`/api/admin/orgs/${edit.id}`, { name: edit.name, aiDailyLimit: edit.aiDailyLimit === "" ? null : Number(edit.aiDailyLimit), ...(edit.isDefault ? {} : { expiresAt: edit.expiresAt || null }), plan: edit.plan, proPriceMonthly: edit.proPriceMonthly === "" ? null : Number(edit.proPriceMonthly), proUntil: edit.proUntil || null });
     setEdit(null); q.reload();
   }, "Organization saved");
   const doDelete = () => del && run(async () => { await api.del(`/api/admin/orgs/${del.id}`, { confirmSlug: del.typed }); setDel(null); q.reload(); }, "Organization deleted");
@@ -71,7 +71,7 @@ export function Admin() {
 
       <Card pad={false}>{!q.data ? <Loading /> : !q.data.length ? <Empty>No organizations yet.</Empty> : (
         <table className="table">
-          <thead><tr><th>Organization</th><th>Admins</th><th>Facebook / Instagram</th><th>Posts published</th><th>Shared AI / day</th><th>Paid until</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th>Organization</th><th>Admins</th><th>Facebook / Instagram</th><th>Posts published</th><th>Shared AI / day</th><th>Paid until</th><th>Plan</th><th>Status</th><th></th></tr></thead>
           <tbody>{q.data.map((o) => (
             <tr key={o.id}>
               <td><div className="font-medium">{o.name}</div><a className="text-xs text-navy-700 underline" href={`/${o.slug}/`} target="_blank" rel="noreferrer">/{o.slug}/ <ExternalLink className="inline size-3" /></a></td>
@@ -82,9 +82,10 @@ export function Admin() {
               <td className="whitespace-nowrap text-xs">{o.isDefault ? <span className="text-slate-500">Never expires</span> : !o.expiresAt ? <span className="text-slate-500">No end date</span>
                 : o.expired ? <span className="font-medium text-red-700">Expired {fmtDay(o.expiresAt)}<br />read-only</span>
                 : <span className={o.daysLeft <= 30 ? "font-medium text-amber-700" : ""}>{fmtDay(o.expiresAt)}<br /><span className="text-slate-500">{o.daysLeft} days left</span></span>}</td>
+              <td className="whitespace-nowrap text-xs">{o.plan === "pro" ? <Badge className="bg-amber-100 text-amber-900">★ Pro{o.proPriceMonthly != null ? ` · ₹${o.proPriceMonthly}/mo` : ""}{o.proUntil ? ` · to ${fmtDay(o.proUntil)}` : ""}</Badge> : <span className="text-slate-500">Basic</span>}</td>
               <td>{o.status === "active" ? <Badge className="bg-emerald-100 text-emerald-800">active</Badge> : <Badge className="bg-amber-100 text-amber-800">paused</Badge>}</td>
               <td className="whitespace-nowrap text-right">
-                <button className="btn-ghost px-2 py-1 text-xs" disabled={busy} onClick={() => setEdit({ id: o.id, name: o.name, expiresAt: o.expiresAt ?? "", aiDailyLimit: o.aiDailyLimit == null ? "" : String(o.aiDailyLimit), isDefault: o.isDefault })}><Pencil className="size-3.5" /> Edit</button>
+                <button className="btn-ghost px-2 py-1 text-xs" disabled={busy} onClick={() => setEdit({ id: o.id, name: o.name, expiresAt: o.expiresAt ?? "", aiDailyLimit: o.aiDailyLimit == null ? "" : String(o.aiDailyLimit), isDefault: o.isDefault, plan: o.plan ?? "basic", proPriceMonthly: o.proPriceMonthly == null ? "" : String(o.proPriceMonthly), proUntil: o.proUntil ?? "" })}><Pencil className="size-3.5" /> Edit</button>
                 <button className="btn-ghost px-2 py-1 text-xs" disabled={busy} onClick={() => invite(o)}><Link2 className="size-3.5" /> New sign-up link</button>
                 {!o.isDefault && (o.status === "active"
                   ? <button className="btn-ghost px-2 py-1 text-xs" disabled={busy} onClick={() => window.confirm(`Pause ${o.name}? Its team can't sign in and nothing is posted until you resume it.`) && setStatus(o, "suspended")}>Pause</button>
@@ -122,6 +123,15 @@ export function Admin() {
             </Field>
           )}
           <Field label="Shared AI calls per day" hint="Empty = no limit."><input className="input w-32" inputMode="numeric" value={edit.aiDailyLimit} onChange={(e) => setEdit({ ...edit, aiDailyLimit: e.target.value.replace(/\D/g, "") })} /></Field>
+          <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+            <div className="mb-2 text-sm font-semibold text-amber-900">★ Pro plan (Pro Studio: AI Reels, avatar presenter, cinematic video)</div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Plan"><select className="input" value={edit.plan} onChange={(e) => setEdit({ ...edit, plan: e.target.value })}><option value="basic">Basic</option><option value="pro">Pro</option></select></Field>
+              <Field label="Pro price / month (₹)" hint="Shown to them on the Pro page."><input className="input" inputMode="decimal" value={edit.proPriceMonthly} onChange={(e) => setEdit({ ...edit, proPriceMonthly: e.target.value.replace(/[^\d.]/g, "") })} /></Field>
+              <Field label="Pro until" hint="Empty = while the plan is Pro."><input className="input" type="date" value={edit.proUntil} onChange={(e) => setEdit({ ...edit, proUntil: e.target.value })} /></Field>
+            </div>
+            <p className="mt-1 text-xs text-amber-900/80">fal.ai costs are paid with the organization's own fal.ai key (your shared keys are only used by the main organization).</p>
+          </div>
         </div>}
       </Modal>
 

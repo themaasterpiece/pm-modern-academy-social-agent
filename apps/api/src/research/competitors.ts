@@ -100,7 +100,7 @@ export async function discoverCompetitors(): Promise<number> {
   const school = await prisma.schoolProfile.findFirst();
   const known = await prisma.competitor.findMany({ select: { name: true } });
   const res = await ai.text({
-    purpose: "competitor_research", webSearch: true, schema: ResearchSchema, effort: "high", maxTokens: 32000,
+    purpose: "competitor_research", webSearch: true, cacheTtlHours: 24, schema: ResearchSchema, effort: "high", maxTokens: 32000,
     system: "You are a careful market researcher. Use only publicly available sources (official websites, CBSE SARAS affiliation listings, Google Maps listings, public social pages, public news). Never guess: if a field is not verifiable, use an empty value and add the field name to `unavailable`. Every school must list the source URLs you used. Do not copy copyrighted text — summarise.",
     prompt: `Identify up to 20 CBSE-affiliated schools that compete with ${school?.name ?? "PM Modern Academy"} (${school?.locality ?? "Ashok Nagar"}, Gaya, Bihar ${school?.pinCode ?? "823001"}) for parents within a practical commuting radius of Gaya city. Already known: ${known.map((k) => k.name).join(", ") || "none"} — include them too with refreshed data. For each, give the fields in the schema. approxDistanceKm: approximate road distance from Ashok Nagar, Gaya (0 if unknown and add to unavailable). Return JSON only.`,
   });

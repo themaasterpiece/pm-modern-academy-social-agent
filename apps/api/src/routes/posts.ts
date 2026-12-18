@@ -93,6 +93,7 @@ export async function postRoutes(app: FastifyInstance) {
       hashtags: z.array(z.string().regex(/^#?[\p{L}\p{N}_]+$/u).max(60)).max(30).optional(), cta: z.string().max(80).nullable().optional(), ctaLink: z.string().url().nullable().optional().or(z.literal("")),
       overlayHeadline: z.string().max(120).nullable().optional(), overlaySubtext: z.string().max(240).nullable().optional(), platforms: z.array(PLATFORM).min(1).optional(),
       language: z.enum(["en", "hi", "hinglish"]).optional(), brief: z.string().max(3000).nullable().optional(), category: CATEGORY.optional(),
+      firstComment: z.string().max(2200).nullable().optional(), altText: z.string().max(1000).nullable().optional(),
     }), req.body);
     const cur = await prisma.contentPost.findUniqueOrThrow({ where: { id } });
     if (["PUBLISHED", "PUBLISHING"].includes(cur.status)) throw badRequest("Published posts cannot be edited");

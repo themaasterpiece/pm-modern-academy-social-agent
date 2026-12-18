@@ -20,6 +20,8 @@ export interface TextRequest<T = unknown> {
   effort?: "low" | "medium" | "high";
   /** Pictures the model should look at (vision). Providers without vision skip the request. */
   images?: { mimeType: string; data: Buffer }[];
+  /** Cache the answer for this many hours (research/lookups), keyed by purpose + prompt. */
+  cacheTtlHours?: number;
   /** Deterministic fallback used by the offline "template" provider (no AI key needed). */
   templateFallback?: () => T;
 }

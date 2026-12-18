@@ -11,6 +11,7 @@ import { checkTokenHealth } from "../meta/oauth.js";
 import { enqueueGenerate } from "./queues.js";
 import { draftsDueForGeneration, sweepApprovals } from "../content/approvalDay.js";
 import { expiryReminders, liveOrgWhere } from "../lib/orgExpiry.js";
+import { pollFal, runProStep } from "../pro/pipeline.js";
 
 /** Default automation rules (cron in Asia/Kolkata). Admin can enable/disable and change schedules. */
 export const DEFAULT_RULES = [
@@ -25,6 +26,7 @@ export const DEFAULT_RULES = [
   { key: "enquiry_trends", name: "Enquiry trends report", cron: "0 9 * * 1", description: "Weekly admission enquiry trend report." },
   { key: "monthly_strategy", name: "Monthly content strategy", cron: "0 10 25 * *", description: "Builds next month's content strategy and sends it to the administrator." },
   { key: "org_expiry", name: "Subscription expiry reminders", cron: "0 9 * * *", description: "Reminds organizations and the platform owner 30 and 15 days before an organization's paid period ends, and when it ends." },
+  { key: "pro_poll", name: "Pro Studio: check fal.ai renders", cron: "* * * * *", description: "Every minute, collects finished fal.ai pictures and videos whose webhook did not arrive, and retries failed submissions." },
   { key: "cleanup", name: "Housekeeping", cron: "0 4 * * *", description: "Removes expired sessions and OAuth states." },
 ] as const;
 
@@ -67,6 +69,9 @@ export const TASKS: Record<string, (data?: Record<string, unknown>) => Promise<u
   enquiry_trends: () => enquiryTrends(),
   monthly_strategy: (d) => monthlyStrategy(d?.month as string | undefined),
   org_expiry: () => expiryReminders(),
+  /** One Pro Studio job, started from the dashboard; runs the job's current stage. */
+  pro_step: (d) => runProStep(String(d?.jobId)),
+  pro_poll: () => pollFal(),
   cleanup: async () => {
     const s = await prisma.session.deleteMany({ where: { expiresAt: { lt: new Date() } } });
     const o = await prisma.oAuthState.deleteMany({ where: { expiresAt: { lt: new Date() } } });
@@ -75,7 +80,7 @@ export const TASKS: Record<string, (data?: Record<string, unknown>) => Promise<u
 };
 
 /** Platform-wide tasks run once; every other task runs once per active organization (or just the one that asked). */
-const GLOBAL_TASKS = new Set(["cleanup", "org_expiry"]);
+const GLOBAL_TASKS = new Set(["cleanup", "org_expiry", "pro_poll"]);
 
 export async function runTask(key: string, data?: Record<string, unknown>) {
   if (!TASKS[key]) throw new Error(`Unknown task ${key}`);

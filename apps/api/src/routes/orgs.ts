@@ -137,6 +137,7 @@ async function orgRow(o: Organization) {
   return {
     id: o.id, slug: o.slug, name: o.name, status: o.status, isDefault: o.isDefault, aiDailyLimit: o.aiDailyLimit, createdAt: o.createdAt,
     expiresAt: expiryDate(o.expiresAt), expired: isExpired(o), daysLeft: o.expiresAt ? daysLeft(o.expiresAt) : null,
+    plan: o.plan, proPriceMonthly: o.proPriceMonthly, proUntil: expiryDate(o.proUntil),
     url: orgUrl(o.slug), members, owners: owners.map((m) => m.user), accounts, publishedPosts: posts, pendingInvite: invite,
   };
 }
@@ -172,13 +173,15 @@ export async function adminRoutes(app: FastifyInstance) {
 
   app.patch("/orgs/:id", async (req) => {
     const { id } = parse(idParam, req.params);
-    const b = parse(z.object({ name: z.string().trim().min(2).max(120).optional(), status: z.enum(["active", "suspended", "archived"]).optional(), aiDailyLimit: z.number().int().min(0).max(100000).nullable().optional(), expiresAt: dateField.nullable().optional() }), req.body);
+    const b = parse(z.object({ name: z.string().trim().min(2).max(120).optional(), status: z.enum(["active", "suspended", "archived"]).optional(), aiDailyLimit: z.number().int().min(0).max(100000).nullable().optional(), expiresAt: dateField.nullable().optional(),
+      plan: z.enum(["basic", "pro"]).optional(), proPriceMonthly: z.number().min(0).max(1_000_000).nullable().optional(), proUntil: dateField.nullable().optional() }), req.body);
     const org = await prismaBase.organization.findUnique({ where: { id } });
     if (!org || org.status === "archived") throw new AppError(404, "not_found", "Organization not found");
     if (org.id === DEFAULT_ORG_ID && b.status && b.status !== "active") throw badRequest("The main organization cannot be paused or archived");
     if (org.id === DEFAULT_ORG_ID && b.expiresAt) throw badRequest("The main organization does not expire");
-    const { expiresAt, ...rest } = b;
+    const { expiresAt, proUntil, ...rest } = b;
     const data: Record<string, unknown> = { ...rest };
+    if (proUntil !== undefined) data.proUntil = proUntil ? expiryFromDate(proUntil) : null;
     if (expiresAt !== undefined) {
       const next = expiresAt ? expiryFromDate(expiresAt) : null;
       // A new date (renewal) starts the reminders again.

@@ -344,6 +344,10 @@ model ContentPost {
   ctaLink         String?
   overlayHeadline String?
   overlaySubtext  String?
+  /// Pro posts: a comment posted under the post right after publishing, and picture descriptions for accessibility.
+  firstComment    String?
+  altText         String?
+  proJobId        String?
   scheduledAt     DateTime?       @db.Timestamptz(3)
   publishedAt     DateTime?       @db.Timestamptz(3)
   campaignId      String?
@@ -952,6 +956,11 @@ model Organization {
   expiryNotice30At   DateTime? @db.Timestamptz(3)
   expiryNotice15At   DateTime? @db.Timestamptz(3)
   expiryNoticeEndAt  DateTime? @db.Timestamptz(3)
+  /// "basic" or "pro" (Pro Media & Reel Studio). Set only by the platform owner.
+  plan         String   @default("basic")
+  /// Monthly price the platform owner charges for Pro (display only), and when Pro ends (null = no end).
+  proPriceMonthly Float?
+  proUntil     DateTime? @db.Timestamptz(3)
   createdAt    DateTime @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime @updatedAt @db.Timestamptz(3)
 
@@ -987,4 +996,66 @@ model Invite {
   createdAt      DateTime     @default(now()) @db.Timestamptz(3)
 
   @@index([organizationId])
+}
+
+// ───────────────────────────── Pro Media & Reel Studio ─────────────────────────────
+
+/// One Pro creation: idea → production spec → fal.ai media → local assembly → post.
+model ProJob {
+  id             String    @id @default(cuid())
+  organizationId String? /// tenant: set automatically from the request/job context
+  format         String // avatar_reel | animated_reel | cinematic_reel | photo_carousel_reel | carousel | photo_post
+  idea           String
+  channels       String[] // FACEBOOK, INSTAGRAM
+  tone           String?
+  language       String    @default("en")
+  stage          String    @default("queued") // queued | prompt | voice | media | render | ready | failed
+  status         String    @default("running") // running | ready | failed | cancelled
+  error          String?
+  spec           Json? // ProductionSpec
+  voice          Json? // {mediaId, words:[{text,start,end}], durationSec}
+  outputs        Json? // [{mediaId, kind}]
+  estimateUsd    Float     @default(0)
+  costUsd        Float     @default(0)
+  postId         String?
+  createdBy      String?
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  tasks ProTask[]
+
+  @@index([organizationId, createdAt])
+}
+
+/// One call to fal.ai (an image or a video clip) for a ProJob.
+model ProTask {
+  id           String    @id @default(cuid())
+  jobId        String
+  job          ProJob    @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  kind         String // image | video | avatar
+  sceneIndex   Int
+  model        String
+  input        Json
+  requestId    String?   @unique
+  statusUrl    String?
+  responseUrl  String?
+  state        String    @default("pending") // pending | submitted | done | failed
+  attempts     Int       @default(0)
+  resultUrl    String?
+  mediaId      String?
+  costUsd      Float     @default(0)
+  error        String?
+  submittedAt  DateTime? @db.Timestamptz(3)
+  finishedAt   DateTime? @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([jobId])
+  @@index([state])
+}
+
+/// Cached AI answers (research and lookups), so a quota error doesn't repeat work done in the last day.
+model AiCache {
+  key       String   @id
+  value     Json
+  expiresAt DateTime @db.Timestamptz(3)
 }

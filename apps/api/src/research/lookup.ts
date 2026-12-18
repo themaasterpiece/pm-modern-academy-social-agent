@@ -206,7 +206,7 @@ export async function lookupCompetitor(input: LookupInput): Promise<LookupResult
   if (missing.length && out.name) {
     try {
       const r = await ai.text({
-        purpose: "competitor_lookup", webSearch: true, schema: WebSchema, maxTokens: 2000, effort: "low",
+        purpose: "competitor_lookup", webSearch: true, cacheTtlHours: 24, schema: WebSchema, maxTokens: 2000, effort: "low",
         system: "You find official public details of a school. Use web search. Only report what a source shows; use an empty string when unsure. Never guess.",
         prompt: `School: ${out.name}${out.address ? `, ${out.address}` : `, ${city}, Bihar`}. Find its official website, Instagram username, Facebook page URL and CBSE affiliation number. Return JSON with name, website, instagramUsername, facebookUrl, cbseAffiliation, address, sources (URLs).`,
       });

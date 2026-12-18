@@ -1,0 +1,187 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { prisma } from "../lib/db.js";
+import { audit } from "../lib/audit.js";
+import { requireAuth } from "../auth/session.js";
+import { AppError, badRequest } from "../lib/errors.js";
+import { publicUrl } from "../lib/storage.js";
+import { istNow } from "../lib/time.js";
+import { enqueueSystem } from "../jobs/queues.js";
+import { PROVIDER_CATALOG } from "../ai/catalog.js";
+import { idParam, parse } from "./_util.js";
+import { estimateCost, FORMAT_INFO, getProSettings, PRO_FORMATS, proStatus, requirePro, updateProSettings } from "../pro/config.js";
+import { falKey, verifyFalWebhook } from "../pro/fal.js";
+import { handleFalWebhook, startProJob } from "../pro/pipeline.js";
+import { validateForMeta } from "../pro/validator.js";
+
+const FORMAT = z.enum(PRO_FORMATS);
+const PLATFORM = z.enum(["FACEBOOK", "INSTAGRAM"]);
+
+const settingsBody = z.object({
+  models: z.object({ image: z.string().max(120), cinematic: z.string().max(120), imageToVideo: z.string().max(120), avatar: z.string().max(120) }).partial().optional(),
+  prices: z.object({ imageEach: z.number().min(0).max(100), cinematicPerSec: z.number().min(0).max(100), imageToVideoPerSec: z.number().min(0).max(100), avatarPerSec: z.number().min(0).max(100) }).partial().optional(),
+  presenterMediaId: z.string().max(60).nullable().optional(),
+  presenterConsent: z.boolean().optional(),
+  presenterName: z.string().max(120).optional(),
+  voiceEn: z.string().max(80).optional(),
+  voiceHi: z.string().max(80).optional(),
+  subtitles: z.boolean().optional(),
+  watermark: z.boolean().optional(),
+  musicVolume: z.number().min(0).max(1).optional(),
+});
+
+const FAL_PROVIDERS = ["fal_image", "fal_video", "fal"];
+
+/** Month-to-date fal.ai spend (from usage rows) and job counts for the Pro providers page. */
+async function spend() {
+  const since = istNow().startOf("month").toJSDate();
+  const rows = await prisma.aiUsage.groupBy({ by: ["model"], where: { providerName: "fal", success: true, createdAt: { gte: since } }, _sum: { costUsd: true }, _count: { _all: true } });
+  const jobs = await prisma.proJob.groupBy({ by: ["status"], where: { createdAt: { gte: since } }, _count: { _all: true } });
+  const total = rows.reduce((a, r) => a + (r._sum.costUsd ?? 0), 0);
+  return {
+    monthUsd: Math.round(total * 100) / 100,
+    byModel: rows.map((r) => ({ model: r.model, usd: Math.round((r._sum.costUsd ?? 0) * 100) / 100, calls: r._count._all })),
+    jobs: Object.fromEntries(jobs.map((j) => [j.status, j._count._all])),
+  };
+}
+
+async function jobView(id: string) {
+  const job = await prisma.proJob.findUnique({ where: { id }, include: { tasks: { orderBy: [{ sceneIndex: "asc" }, { createdAt: "asc" }] } } });
+  if (!job) throw new AppError(404, "not_found", "Job not found");
+  const mediaIds = [...job.tasks.map((t) => t.mediaId), ...((job.outputs as { mediaId: string }[] | null) ?? []).map((o) => o.mediaId)].filter((x): x is string => !!x);
+  const media = mediaIds.length ? await prisma.mediaAsset.findMany({ where: { id: { in: mediaIds } } }) : [];
+  const url = (mid: string | null) => { const m = media.find((x) => x.id === mid); return m ? publicUrl(m) : null; };
+  const post = job.postId ? await prisma.contentPost.findUnique({ where: { id: job.postId }, include: { media: { include: { media: true }, orderBy: { position: "asc" } } } }) : null;
+  return {
+    ...job,
+    tasks: job.tasks.map((t) => ({ id: t.id, kind: t.kind, sceneIndex: t.sceneIndex, model: t.model, state: t.state, attempts: t.attempts, error: t.error, costUsd: t.costUsd, mediaUrl: url(t.mediaId), submittedAt: t.submittedAt, finishedAt: t.finishedAt })),
+    outputs: ((job.outputs as { mediaId: string; kind: string }[] | null) ?? []).map((o) => ({ ...o, url: url(o.mediaId) })),
+    post: post && {
+      id: post.id, status: post.status, title: post.title, format: post.format, platforms: post.platforms, captionFacebook: post.captionFacebook, captionInstagram: post.captionInstagram,
+      hashtags: post.hashtags, firstComment: post.firstComment, altText: post.altText, scheduledAt: post.scheduledAt, safetyStatus: post.safetyStatus, safetyNotes: post.safetyNotes,
+      media: post.media.map((m) => ({ id: m.media.id, kind: m.media.kind, url: publicUrl(m.media), width: m.media.width, height: m.media.height, durationSec: m.media.durationSec })),
+    },
+  };
+}
+
+export async function proRoutes(app: FastifyInstance) {
+  /** Plan, prices and whether the pieces Pro needs are set up. Open to every signed-in user (drives the menu lock). */
+  app.get("/status", { preHandler: requireAuth() }, async () => {
+    const [plan, pro, key, voice] = await Promise.all([
+      proStatus(), getProSettings(), falKey(),
+      prisma.aiProviderConfig.findFirst({ where: { provider: "azure_tts", enabled: true, encryptedApiKey: { not: null } }, select: { id: true } }),
+    ]);
+    return {
+      ...plan,
+      formats: PRO_FORMATS.map((f) => ({ id: f, ...FORMAT_INFO[f], estimateUsd: estimateCost(f, pro.prices) })),
+      ready: { fal: !!key, falCapUsd: key?.monthlyCapUsd ?? null, voice: !!voice, presenter: !!pro.presenterMediaId && pro.presenterConsent },
+    };
+  });
+
+  const withPortrait = async <T extends { presenterMediaId: string | null }>(st: T) => {
+    const m = st.presenterMediaId ? await prisma.mediaAsset.findUnique({ where: { id: st.presenterMediaId } }) : null;
+    return { ...st, presenterUrl: m ? publicUrl(m) : null };
+  };
+  app.get("/settings", { preHandler: [requireAuth(), requirePro()] }, async () => withPortrait(await getProSettings()));
+  app.patch("/settings", { preHandler: [requireAuth("settings:edit"), requirePro()] }, async (req) => {
+    const b = parse(settingsBody.passthrough(), req.body);
+    delete (b as Record<string, unknown>).presenterUrl;
+    if (b.presenterMediaId) {
+      const m = await prisma.mediaAsset.findUnique({ where: { id: b.presenterMediaId } });
+      if (!m || m.kind !== "image") throw badRequest("Choose a portrait photo from the Media Library");
+    }
+    const next = await updateProSettings(b as never, req.user!.id);
+    await audit({ userId: req.user!.id, action: "pro.settings_updated", entityType: "setting", entityId: "pro", details: Object.keys(b) });
+    return withPortrait(next);
+  });
+
+  /** The fal.ai catalogue entries, their configured rows and this month's spend. */
+  app.get("/providers", { preHandler: [requireAuth(), requirePro()] }, async () => {
+    const rows = await prisma.aiProviderConfig.findMany({ where: { provider: { in: FAL_PROVIDERS } }, select: { id: true, provider: true, label: true, capability: true, model: true, enabled: true, isFree: true, allowPaid: true, monthlyCostLimitUsd: true, organizationId: true, encryptedApiKey: true } });
+    return {
+      catalog: PROVIDER_CATALOG.filter((c) => FAL_PROVIDERS.includes(c.provider)),
+      configured: rows.map(({ encryptedApiKey, ...r }) => ({ ...r, hasKey: !!encryptedApiKey })),
+      prices: (await getProSettings()).prices,
+      spend: await spend(),
+    };
+  });
+
+  app.post("/estimate", { preHandler: requireAuth() }, async (req) => {
+    const b = parse(z.object({ format: FORMAT, scenes: z.number().int().min(1).max(12).optional(), seconds: z.number().min(3).max(90).optional(), slides: z.number().int().min(1).max(10).optional() }), req.body);
+    return { usd: estimateCost(b.format, (await getProSettings()).prices, b) };
+  });
+
+  app.post("/jobs", { preHandler: [requireAuth("content:edit"), requirePro()], config: { rateLimit: { max: 20, timeWindow: "10 minutes" } } }, async (req) => {
+    const b = parse(z.object({
+      format: FORMAT, idea: z.string().trim().min(5, "Describe the post in a sentence or two").max(2000), channels: z.array(PLATFORM).min(1),
+      tone: z.string().max(60).optional(), language: z.enum(["en", "hi", "hinglish"]).default("en"),
+    }), req.body);
+    if (!(await falKey())) throw badRequest("Add a fal.ai key first: Pro Studio → Pro providers & costs (tick “Allow paid usage” and set a monthly limit).");
+    if (b.format === "avatar_reel") {
+      const pro = await getProSettings();
+      if (!pro.presenterMediaId || !pro.presenterConsent) throw badRequest("Avatar Reels need a presenter portrait with written consent: Pro Studio → Pro settings.");
+    }
+    const running = await prisma.proJob.count({ where: { status: "running" } });
+    if (running >= 3) throw badRequest("Three Pro jobs are already running. Wait for one to finish.");
+    const job = await startProJob({ ...b, userId: req.user!.id });
+    await audit({ userId: req.user!.id, action: "pro.job_started", entityType: "pro_job", entityId: job.id, details: { format: b.format, estimateUsd: job.estimateUsd } });
+    return jobView(job.id);
+  });
+
+  app.get("/jobs", { preHandler: requireAuth() }, async () =>
+    prisma.proJob.findMany({ orderBy: { createdAt: "desc" }, take: 50, select: { id: true, format: true, idea: true, stage: true, status: true, error: true, estimateUsd: true, costUsd: true, postId: true, createdAt: true, updatedAt: true, channels: true } }));
+
+  app.get("/jobs/:id", { preHandler: requireAuth() }, async (req) => jobView(parse(idParam, req.params).id));
+
+  app.post("/jobs/:id/cancel", { preHandler: requireAuth("content:edit") }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const job = await prisma.proJob.findUniqueOrThrow({ where: { id } });
+    if (job.status !== "running") throw badRequest("Only a running job can be cancelled");
+    await prisma.proJob.update({ where: { id }, data: { status: "cancelled", error: "Cancelled by user" } });
+    await prisma.proTask.updateMany({ where: { jobId: id, state: { in: ["pending", "submitted"] } }, data: { state: "cancelled" } });
+    await audit({ userId: req.user!.id, action: "pro.job_cancelled", entityType: "pro_job", entityId: id });
+    return jobView(id);
+  });
+
+  /** Retries a failed job from the stage where it stopped (finished pictures and clips are kept, so they are not paid for twice). */
+  app.post("/jobs/:id/retry", { preHandler: [requireAuth("content:edit"), requirePro()] }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const job = await prisma.proJob.findUniqueOrThrow({ where: { id }, include: { tasks: true } });
+    if (job.status === "running" || job.status === "ready") throw badRequest("This job is not stopped");
+    const stage = !job.spec ? "prompt" : job.tasks.length && job.tasks.every((t) => t.state === "done") ? "render" : job.voice || !job.format.endsWith("_reel") ? "media" : "voice";
+    await prisma.proTask.updateMany({ where: { jobId: id, state: { in: ["failed", "cancelled", "submitted"] } }, data: { state: "pending", attempts: 0, error: null, requestId: null } });
+    await prisma.proJob.update({ where: { id }, data: { status: "running", stage, error: null } });
+    await enqueueSystem("pro_step", { jobId: id });
+    await audit({ userId: req.user!.id, action: "pro.job_retried", entityType: "pro_job", entityId: id, details: { stage } });
+    return jobView(id);
+  });
+
+  /** Re-checks the finished post against Meta's limits (after caption edits). */
+  app.post("/jobs/:id/validate", { preHandler: requireAuth() }, async (req) => {
+    const job = await prisma.proJob.findUniqueOrThrow({ where: { id: parse(idParam, req.params).id } });
+    if (!job.postId) throw badRequest("The post is not ready yet");
+    return validateForMeta(job.postId);
+  });
+}
+
+/**
+ * fal.ai webhook (public). The body is read raw so its ED25519 signature can be checked; anything unsigned is refused.
+ * Always 2xx once verified, so fal does not retry results we already have.
+ */
+export async function falWebhookRoutes(app: FastifyInstance) {
+  app.addContentTypeParser("application/json", { parseAs: "buffer", bodyLimit: 5 * 1024 * 1024 }, (_req, body, done) => done(null, body));
+  app.post("/fal", { config: { rateLimit: { max: 300, timeWindow: "1 minute" } } }, async (req, reply) => {
+    const raw = req.body as Buffer;
+    if (!Buffer.isBuffer(raw) || !(await verifyFalWebhook(req.headers, raw))) return reply.code(401).send({ error: "bad_signature" });
+    let body: Parameters<typeof handleFalWebhook>[0];
+    try { body = JSON.parse(raw.toString("utf8")); } catch { return reply.code(400).send({ error: "bad_json" }); }
+    try {
+      const matched = await handleFalWebhook(body);
+      return { ok: true, matched };
+    } catch (err) {
+      req.log.warn({ err: (err as Error).message }, "fal webhook handling failed; the poller will retry");
+      return { ok: true, matched: false };
+    }
+  });
+}
+

@@ -175,14 +175,14 @@ export async function publishInstagram(c: PublishContext): Promise<PublishResult
     const loc = c.locationId ? { location_id: c.locationId } : {};
     switch (c.post.format) {
       case "IMAGE": {
-        const r = await graph.post<{ id: string }>(`${ig}/media`, { image_url: publicUrl(images[0]), caption: c.caption, ...loc, ...t });
+        const r = await graph.post<{ id: string }>(`${ig}/media`, { image_url: publicUrl(images[0]), caption: c.caption, ...(c.post.altText ? { alt_text: c.post.altText.slice(0, 1000) } : {}), ...loc, ...t });
         containerId = r.id;
         break;
       }
       case "CAROUSEL": {
         const children: string[] = [];
         for (const img of images.slice(0, 10)) {
-          const r = await graph.post<{ id: string }>(`${ig}/media`, { image_url: publicUrl(img), is_carousel_item: true, ...t });
+          const r = await graph.post<{ id: string }>(`${ig}/media`, { image_url: publicUrl(img), is_carousel_item: true, ...(c.post.altText ? { alt_text: c.post.altText.slice(0, 1000) } : {}), ...t });
           children.push(r.id);
         }
         for (const ch of children) {

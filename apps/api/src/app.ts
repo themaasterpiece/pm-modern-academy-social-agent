@@ -25,6 +25,7 @@ import { notificationRoutes } from "./routes/notifications.js";
 import { publishingRoutes } from "./routes/publishing.js";
 import { adminRoutes, orgPublicRoutes } from "./routes/orgs.js";
 import { providerRoutes } from "./routes/providers.js";
+import { falWebhookRoutes, proRoutes } from "./routes/pro.js";
 import { dashboardRoutes } from "./routes/dashboard.js";
 import { healthRoutes } from "./routes/health.js";
 import { sandboxRoutes } from "./meta/sandbox.js";
@@ -79,6 +80,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(notificationRoutes, { prefix: "/api" });
   await app.register(publishingRoutes, { prefix: "/api/publishing" });
   await app.register(providerRoutes, { prefix: "/api/providers" });
+  await app.register(proRoutes, { prefix: "/api/pro" });
+  await app.register(falWebhookRoutes, { prefix: "/api/webhooks" });
   await app.register(orgPublicRoutes, { prefix: "/api/org" });
   await app.register(adminRoutes, { prefix: "/api/admin" });
   await app.register(publicMediaRoutes);

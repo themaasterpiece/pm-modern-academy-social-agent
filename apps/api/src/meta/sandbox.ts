@@ -202,6 +202,14 @@ export async function sandboxRoutes(app: FastifyInstance) {
       sandbox.posts.push({ id: mediaId, platform: "INSTAGRAM", kind: (c.params.media_type ?? "IMAGE").toLowerCase(), caption: c.params.caption, media: children.length ? children : [c.params.image_url ?? c.params.video_url], at: new Date().toISOString() });
       return { id: mediaId };
     });
+    g.post("/:ver/:objectId/comments", async (req, reply) => {
+      const p = params(req);
+      if (!requireToken(p, reply, req)) return;
+      const { objectId } = req.params as { objectId: string };
+      (sandbox as unknown as { comments: { on: string; message: string }[] }).comments ??= [];
+      (sandbox as unknown as { comments: { on: string; message: string }[] }).comments.push({ on: objectId, message: p.message });
+      return { id: `${objectId}_c${Date.now()}` };
+    });
     g.get("/:ver/:igId/content_publishing_limit", async () => ({ data: [{ quota_usage: sandbox.posts.filter((x) => x.platform === "INSTAGRAM").length, config: { quota_total: 100, quota_duration: 86400 } }] }));
     g.get("/:ver/:igId/media", async () => ({ data: sandbox.posts.filter((x) => x.platform === "INSTAGRAM").slice(-10).reverse().map((x) => ({ id: x.id, caption: x.caption, timestamp: x.at })) }));
     g.get("/:ver/:id/insights", async (req) => {
@@ -243,7 +251,7 @@ export async function sandboxRoutes(app: FastifyInstance) {
   });
 
   // Test / demo controls
-  app.get("/state", async () => ({ posts: sandbox.posts, failures: sandbox.failures, tokenValid: sandbox.tokenValid, calls: sandbox.calls.slice(-50) }));
+  app.get("/state", async () => ({ comments: (sandbox as unknown as { comments?: unknown[] }).comments ?? [], posts: sandbox.posts, failures: sandbox.failures, tokenValid: sandbox.tokenValid, calls: sandbox.calls.slice(-50) }));
   app.post("/control", async (req) => {
     const b = (req.body ?? {}) as Partial<{ reset: boolean; tokenValid: boolean; tokenExpiresAt: number; scopes: string[]; verifyMediaUrls: boolean; fail: SandboxState["failures"][number] }>;
     if (b.reset) resetSandbox();

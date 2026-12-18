@@ -37,5 +37,5 @@ export async function enqueueGenerate(postId: string, opts: { userId?: string; r
 export async function enqueueSystem(task: string, data: Record<string, unknown> = {}) {
   // Started from the dashboard: run only for the organization that asked.
   const withOrgId = task === "sync_schedules" || data.orgId || !hasOrgContext() ? data : { ...data, orgId: currentOrgId() };
-  await getQueues().system.add(task, withOrgId, { jobId: `${task}-${Date.now()}` });
+  await getQueues().system.add(task, withOrgId, { jobId: `${task}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` });
 }

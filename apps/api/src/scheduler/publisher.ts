@@ -6,8 +6,8 @@ import { audit } from "../lib/audit.js";
 import { notify } from "../notify/index.js";
 import { formatIst } from "../lib/time.js";
 import { checkPost } from "../content/safety.js";
-import { MetaError } from "../meta/graph.js";
-import { pageToken } from "../meta/oauth.js";
+import { graph, MetaError } from "../meta/graph.js";
+import { pageToken, tokenParams } from "../meta/oauth.js";
 import { publishFacebook, publishInstagram, type PublishContext, type PublishResult } from "../meta/publish.js";
 import { trackedCaption } from "../analytics/links.js";
 import type { PublishingJob } from "../generated/prisma/client.js";
@@ -143,6 +143,16 @@ async function processJobInOrg(jobId: string): Promise<ProcessOutcome> {
     await record("success", { response: { result, steps } });
     await refreshPostStatus(job.postId);
     await audit({ actor: "system", action: "post.published", entityType: "post", entityId: job.postId, details: { platform: job.platform, externalId: result.externalId } });
+    // Pro posts: the follow-up comment (link or CTA) goes under the post. A failure here never fails the publish.
+    if (job.post.firstComment?.trim()) {
+      try {
+        await graph.post(`${result.externalId}/comments`, { message: job.post.firstComment.trim().slice(0, 2000), ...tokenParams(ctx.token) });
+        await audit({ actor: "system", action: "post.first_comment", entityType: "post", entityId: job.postId, details: { platform: job.platform, externalId: result.externalId } });
+      } catch (err) {
+        logger.warn({ jobId, err: (err as Error).message }, "first comment failed");
+        await audit({ actor: "system", action: "post.first_comment_failed", entityType: "post", entityId: job.postId, details: { platform: job.platform, error: (err as Error).message.slice(0, 300) } });
+      }
+    }
     logger.info({ jobId, platform: job.platform, externalId: result.externalId }, "published");
     return "success";
   } catch (err) {
