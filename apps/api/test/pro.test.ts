@@ -271,6 +271,9 @@ describe("Pro plan and Studio", () => {
 
     // An unapproved item that comes due is skipped, never paid for.
     await prismaBase.contentPost.update({ where: { id: items[0].postId }, data: { scheduledAt: new Date(Date.now() + 6 * 3600_000) } });
+    await withOrg(DEFAULT_ORG_ID, () => startDueProPosts());
+    expect((await prismaBase.contentPost.findUniqueOrThrow({ where: { id: items[0].postId } })).status).toBe("DRAFT"); // still time to approve
+    await prismaBase.contentPost.update({ where: { id: items[0].postId }, data: { scheduledAt: new Date(Date.now() + 2 * 3600_000) } });
     expect((await withOrg(DEFAULT_ORG_ID, () => startDueProPosts())).skipped).toBeGreaterThanOrEqual(1);
     expect((await prismaBase.contentPost.findUniqueOrThrow({ where: { id: items[0].postId } })).status).toBe("CANCELLED");
     expect(submitted.length).toBe(sentBefore);

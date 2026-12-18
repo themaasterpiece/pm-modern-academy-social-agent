@@ -24,7 +24,9 @@ export const PRO_TO_POST_FORMAT: Record<ProFormat, "REEL" | "CAROUSEL" | "IMAGE"
   avatar_reel: "REEL", animated_reel: "REEL", cinematic_reel: "REEL", photo_carousel_reel: "REEL", carousel: "CAROUSEL", photo_post: "IMAGE",
 };
 
-const AUTO = "auto"; // ProJob.createdBy marker for automatically planned jobs
+const AUTO = "auto";
+/** An unapproved plan item is skipped once less than this is left before its time (making a Reel can take ~1 hour). */
+const PROPOSED_GRACE_MS = 3 * 3600_000; // ProJob.createdBy marker for automatically planned jobs
 const LIVE_POST = { notIn: ["CANCELLED", "REJECTED"] as ("CANCELLED" | "REJECTED")[] };
 
 function usableFormats(pro: ProSettings): ProFormat[] {
@@ -236,7 +238,11 @@ export async function startDueProPosts(): Promise<{ started: number; skipped: nu
     const job = post.proJobId ? await prisma.proJob.findUnique({ where: { id: post.proJobId } }) : null;
     if (!job || !["proposed", "approved"].includes(job.status)) continue;
     try {
-      if (job.status === "proposed") { await skipPlanned(job.id, post.id, `"${job.idea}" was skipped: its monthly Pro plan was not approved before it was due.`); skipped++; continue; }
+      if (job.status === "proposed") {
+        // Still time to approve: wait. Only when too little time is left to make it is the item skipped (never paid for).
+        if (post.scheduledAt && post.scheduledAt.getTime() - Date.now() > PROPOSED_GRACE_MS) continue;
+        await skipPlanned(job.id, post.id, `"${job.idea}" was skipped: its monthly Pro plan was not approved in time.`); skipped++; continue;
+      }
       const plan = await proStatus();
       if (!plan.active) { await skipPlanned(job.id, post.id, "Pro is not active for this organization any more, so this Pro post was skipped."); skipped++; continue; }
       const key = await falKey();

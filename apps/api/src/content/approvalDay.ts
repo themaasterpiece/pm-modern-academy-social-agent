@@ -68,7 +68,8 @@ export async function notifyDayIfReady(postId: string): Promise<boolean> {
     orderBy: { scheduledAt: "asc" },
     include: { media: { include: { media: true }, orderBy: { position: "asc" } } },
   });
-  if (posts.some((p) => p.status === "DRAFT" || p.status === "GENERATING")) return true; // wait for the rest of the day
+  // Wait for the rest of the day, except Pro plan items not yet being made (they are approved in the monthly plan).
+  if (posts.some((p) => (p.status === "DRAFT" && !p.proJobId) || p.status === "GENERATING")) return true;
   const pending = posts.filter((p) => p.status === "PENDING_APPROVAL");
   if (!pending.length) return true;
   const first = pending[0];
