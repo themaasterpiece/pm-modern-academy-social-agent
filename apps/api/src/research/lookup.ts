@@ -230,7 +230,7 @@ export async function lookupCompetitor(input: LookupInput): Promise<LookupResult
       }
     } catch (err) {
       if (!(err instanceof AiUnavailableError)) logger.info({ err: (err as Error).message }, "competitor web lookup failed");
-      else out.notes.push("Web search needs a text AI provider with web search (Gemini or Claude)");
+      else out.notes.push(/quota|429|limit/i.test(err.message) ? "Web search skipped: the AI provider's free quota is used up for today" : "Web search needs a text AI provider with web search (Gemini or Claude)");
     }
   }
   if (out.instagramUsername) out.instagramUrl = `https://www.instagram.com/${out.instagramUsername}/`;

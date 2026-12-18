@@ -401,7 +401,7 @@ Return JSON: summary (3–4 sentences), whatWorks (what gets them the most engag
   if (!brief) {
     const reel = stats.reelMedianSeconds ?? 20;
     brief = {
-      summary: `Based on ${stats.posts} recent posts from ${stats.schools} schools. Most common: ${stats.designTypes.slice(0, 2).map((d) => d.value).join(", ") || "photo posts"}.`,
+      summary: `Based on ${stats.posts} recent posts from ${stats.schools} school${stats.schools === 1 ? "" : "s"}. Most common: ${stats.designTypes.slice(0, 2).map((d) => d.value).join(", ") || "photo posts"}.`,
       whatWorks: stats.topPosts.slice(0, 3).map((t) => `${t.design ?? t.type}: ${t.works ?? ""}`.trim()),
       gaps: [], recommendations: ["Keep on-image text short and large", "Prefer real campus photos over graphics", "Show the WhatsApp number on every post"],
       preferredLayouts: ["classic", "centered"], headlineMaxWords: 7, textDensity: "low", colourAdvice: "Use the brand colours with one strong accent.",
