@@ -115,7 +115,7 @@ function Providers() {
   const CAP_LABEL: Record<string, string> = { text: "Text (captions, strategy, research)", image: "Images", video: "Video / Reels", voice: "Voiceover", stock: "Stock photos & video (real footage, free licence)" };
   return (
     <div className="space-y-5">
-      <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">Providers are tried in priority order (lowest number first). A paid provider is never used unless “Allow paid usage” is ticked, and stops at its monthly cost limit. When a free quota runs out the next provider is used; if none is left you get an alert. Built-in providers are free and work offline. API keys are encrypted and never shown again.</div>
+      <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">Providers are tried in priority order (lowest number first). A paid provider is never used unless “Allow paid usage” is ticked, and stops at its monthly cost limit. When a free quota runs out the next provider is used; if none is left you get an alert. Built-in providers are free and work offline. API keys are encrypted and never shown again. <strong>To use a paid AI service:</strong> Add provider, pick it (or “➕ Other provider” at the end of the list and type its name, address, model and key), choose Cost “Paid”, set a monthly $ limit and tick “Allow paid usage”.</div>
       {usage.data && <div className="grid gap-3 md:grid-cols-4"><Card title="AI cost this month"><div className="text-2xl font-semibold">{fmtUsd(usage.data.monthCostUsd)}</div></Card><Card title="Calls (30 days)" className="md:col-span-3"><Bars data={usage.data.byProvider.map((p: any) => ({ label: `${p.provider} · ${p.capability}`, value: p.calls, sub: fmtUsd(p.costUsd) }))} format={fmtNum} /></Card></div>}
       {can("providers:manage") && <button className="btn-primary" onClick={() => setAdd({ capability: "text", provider: "anthropic", label: "", apiKey: "", model: "", extra: {}, priority: 0, allowPaid: false, dailyLimit: "", monthlyLimit: "", monthlyCostLimitUsd: "" })}><Plus className="size-4" /> Add provider</button>}
       {!q.data ? <Loading /> : caps.map((c) => (
@@ -144,7 +144,7 @@ function Providers() {
       <Modal open={!!add} onClose={() => setAdd(null)} title="Add AI provider"
         footer={<><button className="btn-secondary" onClick={() => setAdd(null)}>Cancel</button><button className="btn-primary" disabled={busy} onClick={() => run(async () => {
           const entry = (cat.data ?? []).find((x) => x.provider === add.provider);
-          await api.post("/api/providers", { capability: add.capability, provider: add.provider, label: add.label || entry?.name, apiKey: add.apiKey || undefined, model: add.model || undefined, extra: Object.keys(add.extra).length ? add.extra : undefined, priority: +add.priority, allowPaid: add.allowPaid, dailyLimit: add.dailyLimit === "" ? null : +add.dailyLimit, monthlyLimit: add.monthlyLimit === "" ? null : +add.monthlyLimit, monthlyCostLimitUsd: add.monthlyCostLimitUsd === "" ? undefined : +add.monthlyCostLimitUsd });
+          await api.post("/api/providers", { capability: add.capability, provider: add.provider, label: add.label || (entry?.custom ? "" : entry?.name), isFree: add.isFree ?? undefined, apiKey: add.apiKey || undefined, model: add.model || undefined, extra: Object.keys(add.extra).length ? add.extra : undefined, priority: +add.priority, allowPaid: add.allowPaid, dailyLimit: add.dailyLimit === "" ? null : +add.dailyLimit, monthlyLimit: add.monthlyLimit === "" ? null : +add.monthlyLimit, monthlyCostLimitUsd: add.monthlyCostLimitUsd === "" ? undefined : +add.monthlyCostLimitUsd });
           setAdd(null); q.reload();
         }, "Provider added. Use Test to check it.")}>Add</button></>}>
         {add && cat.data && (() => {
@@ -152,15 +152,29 @@ function Providers() {
           return <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <Field label="Capability"><select className="input" value={add.capability} onChange={(e) => { const cap = e.target.value; const first = cat.data!.find((x) => x.capabilities.includes(cap) && x.needsKey); setAdd({ ...add, capability: cap, provider: first?.provider ?? add.provider }); }}>{caps.map((c) => <option key={c} value={c}>{c}</option>)}</select></Field>
-              <Field label="Provider"><select className="input" value={add.provider} onChange={(e) => setAdd({ ...add, provider: e.target.value, extra: {} })}>{cat.data.filter((x) => x.capabilities.includes(add.capability)).map((x) => <option key={x.provider} value={x.provider}>{x.name}</option>)}</select></Field>
+              <Field label="Provider"><select className="input" value={add.provider} onChange={(e) => setAdd({ ...add, provider: e.target.value, extra: {}, isFree: undefined, loadedModels: undefined })}>{cat.data.filter((x) => x.capabilities.includes(add.capability)).map((x) => <option key={x.provider} value={x.provider}>{x.name}</option>)}</select></Field>
             </div>
             {entry && <p className="rounded bg-slate-50 p-2 text-xs text-slate-600">{entry.costHint} {entry.notes} {entry.signupUrl && <a className="text-navy-700 underline" href={entry.signupUrl} target="_blank" rel="noreferrer">Get a key</a>}</p>}
-            <Field label="Label"><input className="input" value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })} placeholder={entry?.name} /></Field>
+            <Field label={entry?.custom ? "Provider name" : "Label"} hint={entry?.custom ? "For example: Qwen, Kimi, Fireworks, a company's own AI service" : undefined}><input className="input" value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })} placeholder={entry?.custom ? "Name of the AI provider" : entry?.name} /></Field>
+            {entry?.extraFields?.map((f: any) => <Field key={f.key} label={f.label}><input className="input" value={add.extra[f.key] ?? ""} onChange={(e) => setAdd({ ...add, extra: { ...add.extra, [f.key]: e.target.value } })} placeholder={f.key === "baseUrl" ? (entry?.baseUrl ?? "https://…") : undefined} /></Field>)}
             {entry?.needsKey && <Field label="API key"><input type="password" autoComplete="off" className="input" value={add.apiKey} onChange={(e) => setAdd({ ...add, apiKey: e.target.value })} /></Field>}
-            {entry?.extraFields?.map((f: any) => <Field key={f.key} label={f.label}><input className="input" value={add.extra[f.key] ?? ""} onChange={(e) => setAdd({ ...add, extra: { ...add.extra, [f.key]: e.target.value } })} /></Field>)}
-            <div className="grid grid-cols-2 gap-3"><Field label="Model"><input className="input" value={add.model} onChange={(e) => setAdd({ ...add, model: e.target.value })} placeholder={entry?.defaultModel?.[add.capability] ?? "default"} /></Field><Field label="Priority (0 = first)"><input type="number" className="input" value={add.priority} onChange={(e) => setAdd({ ...add, priority: e.target.value })} /></Field></div>
-            <div className="grid grid-cols-3 gap-3"><Field label="Daily limit"><input type="number" className="input" value={add.dailyLimit} onChange={(e) => setAdd({ ...add, dailyLimit: e.target.value })} /></Field><Field label="Monthly limit"><input type="number" className="input" value={add.monthlyLimit} onChange={(e) => setAdd({ ...add, monthlyLimit: e.target.value })} /></Field><Field label="Monthly $ limit"><input type="number" className="input" value={add.monthlyCostLimitUsd} onChange={(e) => setAdd({ ...add, monthlyCostLimitUsd: e.target.value })} placeholder={entry?.isFreeDefault ? "" : "10"} /></Field></div>
-            {!entry?.isFreeDefault && <Toggle checked={add.allowPaid} onChange={(v) => setAdd({ ...add, allowPaid: v })} label="Allow paid usage (up to the monthly $ limit)" />}
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={entry?.custom || (entry?.listsModels && !entry?.defaultModel?.[add.capability]) ? "Model (required)" : "Model"}>
+                <div className="flex gap-1">
+                  <input className="input" list="model-options" value={add.model} onChange={(e) => setAdd({ ...add, model: e.target.value })} placeholder={entry?.defaultModel?.[add.capability] ?? (entry?.custom ? "model name" : "default")} />
+                  {entry?.listsModels && <button type="button" className="btn-secondary whitespace-nowrap text-xs" disabled={busy || !add.apiKey} title={add.apiKey ? "Ask the provider which models this key can use" : "Enter the API key first"} onClick={() => run(async () => {
+                    const r = await api.post("/api/providers/models", { provider: add.provider, apiKey: add.apiKey, baseUrl: add.extra.baseUrl || undefined });
+                    setAdd((a: any) => ({ ...a, loadedModels: r.models }));
+                    toast(r.listed ? `${r.models.length} models found` : `Could not list models${r.error ? `: ${r.error}` : ""}`, r.listed ? "success" : "error");
+                  })}>Load models</button>}
+                </div>
+                <datalist id="model-options">{[...(entry?.models?.[add.capability] ?? []), ...(add.loadedModels ?? [])].filter((m: string, i: number, arr: string[]) => arr.indexOf(m) === i).map((m: string) => <option key={m} value={m} />)}</datalist>
+              </Field>
+              <Field label="Priority (0 = first)"><input type="number" className="input" value={add.priority} onChange={(e) => setAdd({ ...add, priority: e.target.value })} /></Field>
+            </div>
+            <Field label="Cost"><select className="input" value={(add.isFree ?? entry?.isFreeDefault) ? "free" : "paid"} onChange={(e) => setAdd({ ...add, isFree: e.target.value === "free" })}><option value="free">Free (this key can never be charged)</option><option value="paid">Paid (charges per use)</option></select></Field>
+            <div className="grid grid-cols-3 gap-3"><Field label="Daily limit"><input type="number" className="input" value={add.dailyLimit} onChange={(e) => setAdd({ ...add, dailyLimit: e.target.value })} /></Field><Field label="Monthly limit"><input type="number" className="input" value={add.monthlyLimit} onChange={(e) => setAdd({ ...add, monthlyLimit: e.target.value })} /></Field><Field label="Monthly $ limit"><input type="number" className="input" value={add.monthlyCostLimitUsd} onChange={(e) => setAdd({ ...add, monthlyCostLimitUsd: e.target.value })} placeholder={(add.isFree ?? entry?.isFreeDefault) ? "" : "10"} /></Field></div>
+            {!(add.isFree ?? entry?.isFreeDefault) && <Toggle checked={add.allowPaid} onChange={(v) => setAdd({ ...add, allowPaid: v })} label="Allow paid usage (up to the monthly $ limit)" />}
           </div>;
         })()}
       </Modal>

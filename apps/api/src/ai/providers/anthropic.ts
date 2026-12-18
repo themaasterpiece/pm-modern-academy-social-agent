@@ -21,12 +21,18 @@ export function anthropicCost(model: string, inTok = 0, outTok = 0, searches = 0
 export const anthropicProvider: TextProvider = {
   name: "anthropic",
   supportsWebSearch: true,
+  supportsVision: true,
   async generate<T>(req: TextRequest<T>, ctx: ProviderContext): Promise<TextResult<T>> {
     if (!ctx.apiKey) throw new ProviderError("anthropic", "API key not configured", false);
     const client = new Anthropic({ apiKey: ctx.apiKey, maxRetries: 2, baseURL: (ctx.extra?.baseUrl as string) || undefined });
     const model = ctx.model || DEFAULT_ANTHROPIC_MODEL;
     const useNativeSchema = !!req.schema && !req.webSearch;
-    const messages: BetaMessageParam[] = [{ role: "user", content: req.prompt }];
+    const messages: BetaMessageParam[] = [{
+      role: "user",
+      content: req.images?.length
+        ? [...req.images.map((im) => ({ type: "image" as const, source: { type: "base64" as const, media_type: im.mimeType as "image/jpeg", data: im.data.toString("base64") } })), { type: "text" as const, text: req.prompt }]
+        : req.prompt,
+    }];
     let inputTokens = 0;
     let outputTokens = 0;
     let searches = 0;

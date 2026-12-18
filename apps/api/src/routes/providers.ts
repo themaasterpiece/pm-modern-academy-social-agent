@@ -9,6 +9,7 @@ import { requireAuth } from "../auth/session.js";
 import { encrypt, decrypt, mask } from "../lib/crypto.js";
 import { blockReason, platformAllowance, testProvider, usageFor } from "../ai/router.js";
 import { PROVIDER_CATALOG, BUILTIN_PROVIDERS } from "../ai/catalog.js";
+import { listModels } from "../ai/providers/more.js";
 import { badRequest } from "../lib/errors.js";
 import { istNow } from "../lib/time.js";
 import { idParam, parse } from "./_util.js";
@@ -72,6 +73,29 @@ export async function providerRoutes(app: FastifyInstance) {
     return Promise.all(rows.map((r) => dto(r, isSuper(req))));
   });
 
+  /** Lists the models an OpenAI-compatible provider offers, using the typed key or a saved provider's key. */
+  app.post("/models", { preHandler: requireAuth("providers:manage") }, async (req) => {
+    const b = parse(z.object({ provider: z.string().min(2).max(40), apiKey: z.string().trim().max(500).optional(), baseUrl: z.string().trim().max(500).optional(), id: z.string().optional() }), req.body);
+    const cat = PROVIDER_CATALOG.find((p) => p.provider === b.provider);
+    if (!cat) throw badRequest(`Unknown provider ${b.provider}`);
+    if (!cat.listsModels) return { models: cat.models ? Object.values(cat.models).flat() : [], listed: false };
+    let apiKey = b.apiKey;
+    let baseUrl = b.baseUrl || undefined;
+    if (!apiKey && b.id) {
+      const c = await loadConfig(req, b.id, true);
+      if (c.encryptedApiKey) apiKey = decrypt(c.encryptedApiKey);
+      baseUrl ??= ((c.extra as Record<string, string> | null)?.baseUrl) || undefined;
+    }
+    if (!apiKey) throw badRequest("Enter the API key first");
+    if (baseUrl && !/^https:\/\//i.test(baseUrl)) throw badRequest("API address must start with https://");
+    try {
+      const models = await listModels({ apiKey, extra: baseUrl ? { baseUrl } : {} }, cat.baseUrl);
+      return { models: models.slice(0, 500), listed: true };
+    } catch (e) {
+      return { models: cat.models ? Object.values(cat.models).flat() : [], listed: false, error: (e as Error).message.slice(0, 300) };
+    }
+  });
+
   app.get("/allowance", { preHandler: requireAuth() }, async () => platformAllowance());
 
   app.post("/", { preHandler: requireAuth("providers:manage") }, async (req) => {
@@ -81,6 +105,8 @@ export async function providerRoutes(app: FastifyInstance) {
     if (!cat.capabilities.includes(b.capability)) throw badRequest(`${cat.name} does not support ${b.capability}`);
     if (cat.needsKey && !b.apiKey) throw badRequest(`${cat.name} needs an API key`);
     for (const f of cat.extraFields ?? []) if (f.required && !b.extra?.[f.key]) throw badRequest(`${f.label} is required`);
+    if (!b.model && !cat.defaultModel?.[b.capability] && (cat.custom || cat.listsModels)) throw badRequest(`Enter the model name for ${cat.custom ? b.label : cat.name}`);
+    if (b.extra?.baseUrl && !/^https:\/\/[^\s]+$/i.test(b.extra.baseUrl)) throw badRequest("API address must start with https://");
     const isFree = b.isFree ?? cat.isFreeDefault;
     if (b.platform && !isSuper(req)) throw new AppError(403, "forbidden", "Only the platform administrator can add shared keys");
     const row = await prismaBase.aiProviderConfig.create({

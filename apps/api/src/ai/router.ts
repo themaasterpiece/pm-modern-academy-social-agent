@@ -14,6 +14,8 @@ import { replicateVideoProvider } from "./providers/replicate.js";
 import { templateTextProvider } from "./providers/template.js";
 import { azureTtsProvider, elevenLabsProvider, googleTtsProvider, silentVoiceProvider } from "./providers/voice.js";
 import { pexelsProvider, pixabayProvider } from "./providers/stock.js";
+import { falImageProvider, falVideoProvider, openaiCompatSpeech, openaiCompatText, replicateImageProvider, sarvamVoiceProvider, stabilityImageProvider } from "./providers/more.js";
+import { PROVIDER_CATALOG } from "./catalog.js";
 import { localRenderImageProvider } from "../creative/illustration.js";
 import { localFfmpegVideoProvider } from "../creative/reel.js";
 import {
@@ -26,6 +28,9 @@ export const TEXT_PROVIDERS: Record<string, TextProvider> = {
   anthropic: anthropicProvider,
   gemini: geminiTextProvider,
   template: templateTextProvider,
+  custom_text: openaiCompatText("custom_text"),
+  // OpenAI-compatible services from the catalog (same adapter, their own address).
+  ...Object.fromEntries(PROVIDER_CATALOG.filter((c) => c.baseUrl && c.capabilities.includes("text")).map((c) => [c.provider, openaiCompatText(c.provider, c.baseUrl, { webSearch: c.provider === "perplexity" })])),
 };
 export const IMAGE_PROVIDERS: Record<string, ImageProvider> = {
   cloudflare: cloudflareImageProvider,
@@ -33,16 +38,26 @@ export const IMAGE_PROVIDERS: Record<string, ImageProvider> = {
   openai_compat: openaiCompatImageProvider,
   pollinations: pollinationsImageProvider,
   local_render: localRenderImageProvider,
+  replicate: replicateImageProvider,
+  fal: falImageProvider,
+  stability: stabilityImageProvider,
+  together_image: { name: "together_image", generate: (req, ctx) => openaiCompatImageProvider.generate(req, { ...ctx, extra: { baseUrl: "https://api.together.xyz/v1", ...ctx.extra } }) },
+  custom_image: { name: "custom_image", generate: (req, ctx) => openaiCompatImageProvider.generate(req, ctx) },
 };
 export const VIDEO_PROVIDERS: Record<string, VideoProvider> = {
   local_ffmpeg: localFfmpegVideoProvider,
   replicate: replicateVideoProvider,
+  fal: falVideoProvider,
+  custom_video: { name: "custom_video", generate: (req, ctx) => ((ctx.extra?.host as string) ?? "").toLowerCase().includes("fal") ? falVideoProvider.generate(req, ctx) : replicateVideoProvider.generate(req, ctx) },
 };
 export const VOICE_PROVIDERS: Record<string, VoiceProvider> = {
   azure_tts: azureTtsProvider,
   elevenlabs: elevenLabsProvider,
   google_tts: googleTtsProvider,
   silent: silentVoiceProvider,
+  sarvam: sarvamVoiceProvider,
+  openai_tts: openaiCompatSpeech("openai_tts", "https://api.openai.com/v1"),
+  custom_voice: openaiCompatSpeech("custom_voice"),
 };
 
 export const STOCK_PROVIDERS: Record<string, StockProvider> = {
@@ -134,7 +149,7 @@ async function run<R extends { model: string; costUsd?: number }>(
   cap: Capability,
   purpose: string,
   call: (provider: unknown, ctx: ProviderContext, name: string) => Promise<R>,
-  opts: { requireWebSearch?: boolean; allowBuiltin?: boolean } = {},
+  opts: { requireWebSearch?: boolean; requireVision?: boolean; allowBuiltin?: boolean } = {},
 ): Promise<R & { provider: string }> {
   const reasons: string[] = [];
   const reg = registry(cap);
@@ -143,6 +158,7 @@ async function run<R extends { model: string; costUsd?: number }>(
     if (!provider) { reasons.push(`${cand.name}: not implemented`); continue; }
     if (opts.allowBuiltin === false && (!cand.config || cand.name === BUILTIN_DEFAULT[cap])) continue;
     if (opts.requireWebSearch && !(provider as TextProvider).supportsWebSearch) { reasons.push(`${cand.name}: no web search`); continue; }
+    if (opts.requireVision && !(provider as TextProvider).supportsVision) { reasons.push(`${cand.name}: cannot look at pictures`); continue; }
     if (cand.config) {
       const blocked = await blockReason(cand.config);
       if (blocked) {
@@ -190,6 +206,7 @@ export const ai = {
     const req: TextRequest<T> = { ...req0, system: localize(req0.system, place), prompt: localize(req0.prompt, place), templateFallback: fb ? () => localizeDeep(fb(), place) : undefined };
     return run("text", req.purpose, (p, ctx) => (p as TextProvider).generate(req, ctx), {
       requireWebSearch: req.webSearch,
+      requireVision: !!req.images?.length,
       allowBuiltin: !!req.templateFallback,
     });
   },

@@ -5,7 +5,7 @@ import { ProviderError, type BinaryResult, type ImageProvider, type ImageRequest
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 interface GeminiResponse {
-  candidates?: { content?: { parts?: { text?: string; inlineData?: { mimeType: string; data: string } }[] }; finishReason?: string }[];
+  candidates?: { content?: { parts?: { text?: string; inlineData?: { mimeType: string; data: string } }[] }; finishReason?: string; groundingMetadata?: { groundingChunks?: { web?: { uri?: string; title?: string } }[] } }[];
   usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
   promptFeedback?: { blockReason?: string };
 }
@@ -33,6 +33,9 @@ async function withBusyRetry<T>(fn: () => Promise<T>): Promise<T> {
 
 export const geminiTextProvider: TextProvider = {
   name: "gemini",
+  // Grounding with Google Search (free daily allowance on the free tier).
+  supportsWebSearch: true,
+  supportsVision: true,
   async generate<T>(req: TextRequest<T>, ctx: ProviderContext): Promise<TextResult<T>> {
     if (!ctx.apiKey) throw new ProviderError("gemini", "API key not configured", false);
     const model = ctx.model || GEMINI_DEFAULT_TEXT_MODEL;
@@ -41,7 +44,7 @@ export const geminiTextProvider: TextProvider = {
     const call = async (prompt: string) => {
       const body = {
         systemInstruction: { parts: [{ text: req.system }] },
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        contents: [{ role: "user", parts: [...(req.images ?? []).map((im) => ({ inline_data: { mime_type: im.mimeType, data: im.data.toString("base64") } })), { text: prompt }] }],
         generationConfig: {
           maxOutputTokens: req.maxTokens ?? 8192,
           ...(nativeSchema ? { responseMimeType: "application/json", responseJsonSchema: toStrictJsonSchema(req.schema!) } : {}),
@@ -56,10 +59,11 @@ export const geminiTextProvider: TextProvider = {
       if (data.promptFeedback?.blockReason) throw new ProviderError("gemini", `Blocked: ${data.promptFeedback.blockReason}`, false);
       const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("").trim();
       if (!text) throw new ProviderError("gemini", "Empty response", true);
-      return { text, usage: data.usageMetadata };
+      const cites = (data.candidates?.[0]?.groundingMetadata?.groundingChunks ?? []).filter((c) => c.web?.uri).map((c) => ({ url: c.web!.uri!, title: c.web!.title }));
+      return { text, usage: data.usageMetadata, cites };
     };
     const basePrompt = req.prompt + (req.schema && !nativeSchema ? "\n\nReturn ONLY valid JSON." : "");
-    let { text, usage } = await call(basePrompt);
+    let { text, usage, cites } = await call(basePrompt);
     let json: T | undefined;
     if (req.schema) {
       const check = (t: string) => {
@@ -69,13 +73,13 @@ export const geminiTextProvider: TextProvider = {
       if (!parsed.success) {
         // One repair attempt with the validation error, then give up (the router falls back).
         const problem = String((parsed.error as Error).message ?? parsed.error).slice(0, 600);
-        ({ text, usage } = await call(`${basePrompt}\n\nYour previous answer did not match the required JSON format (${problem}). Answer again with complete, valid JSON only.`));
+        ({ text, usage, cites } = await call(`${basePrompt}\n\nYour previous answer did not match the required JSON format (${problem}). Answer again with complete, valid JSON only.`));
         parsed = check(text);
         if (!parsed.success) throw new ProviderError("gemini", `Output failed validation: ${String((parsed.error as Error).message ?? parsed.error).slice(0, 300)}`, true);
       }
       json = parsed.data as T;
     }
-    return { text, json, model, inputTokens: usage?.promptTokenCount, outputTokens: usage?.candidatesTokenCount };
+    return { text, json, model, inputTokens: usage?.promptTokenCount, outputTokens: usage?.candidatesTokenCount, citations: cites.length ? cites : undefined };
   },
 };
 

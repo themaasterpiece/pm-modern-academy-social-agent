@@ -18,6 +18,8 @@ export interface TextRequest<T = unknown> {
   /** Allow the provider to search the web (research). Only some providers support it. */
   webSearch?: boolean;
   effort?: "low" | "medium" | "high";
+  /** Pictures the model should look at (vision). Providers without vision skip the request. */
+  images?: { mimeType: string; data: Buffer }[];
   /** Deterministic fallback used by the offline "template" provider (no AI key needed). */
   templateFallback?: () => T;
 }
@@ -95,6 +97,8 @@ export interface StockResult extends BinaryResult {
 export interface TextProvider {
   name: string;
   supportsWebSearch?: boolean;
+  /** Can look at pictures (TextRequest.images). */
+  supportsVision?: boolean;
   generate<T>(req: TextRequest<T>, ctx: ProviderContext): Promise<TextResult<T>>;
 }
 export interface ImageProvider {
