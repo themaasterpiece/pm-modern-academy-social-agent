@@ -5,6 +5,7 @@ import { ai } from "../ai/router.js";
 import { prisma } from "../lib/db.js";
 import type { AdmissionCampaign, ContentCategory, PostFormat, SchoolProfile } from "../generated/prisma/client.js";
 import { CATEGORY_LABEL, CTA_BANK, TOPICS, type Topic } from "./topics.js";
+import { briefForPrompt, getDesignBrief } from "../research/media.js";
 
 export const CopySchema = z.object({
   title: z.string(),
@@ -151,6 +152,7 @@ APPROVED FACTS (only these may be stated):\n${approvedFacts.length ? approvedFac
 ${formatNeeds}
 Recent hooks to AVOID repeating:\n${ctx.recent.map((r) => `- ${r.hook}`).join("\n") || "- none"}
 Suggested CTAs: ${CTA_BANK.join(" | ")}.
+${briefForPrompt(await getDesignBrief().catch(() => null))}
 Set topicKey to "${topic.key}" if you used the seed, otherwise a short kebab-case key. attribution = "" unless the template is quote. hashtagIdeas: 0–3 specific tags without '#'.`;
 
   const res = await ai.text<Copy>({

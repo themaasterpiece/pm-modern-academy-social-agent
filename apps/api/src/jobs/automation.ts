@@ -5,7 +5,8 @@ import { getSettings } from "../lib/settings.js";
 import { planAhead, monthlyStrategy } from "../content/planner.js";
 import { ingestAccountInsights, ingestPostInsights, monthlyRollup } from "../analytics/ingest.js";
 import { dailySummary, enquiryTrends, weeklyReview } from "../analytics/review.js";
-import { refreshCompetitors } from "../research/competitors.js";
+import { fillMissingHandles, refreshCompetitors } from "../research/competitors.js";
+import { buildDesignBrief, researchCompetitorMedia } from "../research/media.js";
 import { checkTokenHealth } from "../meta/oauth.js";
 import { enqueueGenerate } from "./queues.js";
 import { draftsDueForGeneration, sweepApprovals } from "../content/approvalDay.js";
@@ -54,6 +55,15 @@ export const TASKS: Record<string, (data?: Record<string, unknown>) => Promise<u
   weekly_review: () => weeklyReview(),
   daily_summary: () => dailySummary(),
   competitor_refresh: () => refreshCompetitors({ useAi: true }),
+  /** One competitor, started from the dashboard (Add competitor, or "Read their posts"). */
+  competitor_media: async (d) => {
+    const c = await prisma.competitor.findUnique({ where: { id: String(d?.competitorId) } });
+    if (!c) return null;
+    const r = await researchCompetitorMedia(await fillMissingHandles(c));
+    await prisma.competitorObservation.create({ data: { competitorId: c.id, kind: "note", summary: `Posts read: ${r.posts}, analysed for design: ${r.analysed}${r.notes.length ? `. ${r.notes.join(". ")}` : ""}` } });
+    await buildDesignBrief().catch(() => null);
+    return r;
+  },
   enquiry_trends: () => enquiryTrends(),
   monthly_strategy: (d) => monthlyStrategy(d?.month as string | undefined),
   org_expiry: () => expiryReminders(),

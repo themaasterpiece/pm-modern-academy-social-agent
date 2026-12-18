@@ -9,6 +9,8 @@ import { graph } from "../meta/graph.js";
 import { pageToken, tokenParams } from "../meta/oauth.js";
 import type { Competitor } from "../generated/prisma/client.js";
 import { currentOrgId } from "../lib/tenant.js";
+import { buildDesignBrief, researchCompetitorMedia } from "./media.js";
+import { lookupCompetitor } from "./lookup.js";
 
 export const USER_AGENT = "PMModernAcademySocialResearch/1.0 (+public school marketing research; respects robots.txt)";
 const lastHit = new Map<string, number>();
@@ -137,10 +139,34 @@ export async function refreshCompetitors(opts: { useAi?: boolean } = {}): Promis
     } catch (err) {
       logger.warn({ competitor: c.name, err: (err as Error).message }, "competitor refresh failed");
     }
+    try {
+      const filled = await fillMissingHandles(c);
+      const r = await researchCompetitorMedia(filled);
+      if (r.analysed) changes.push(`${c.name}: ${r.analysed} new posts analysed for design`);
+    } catch (err) {
+      logger.warn({ competitor: c.name, err: (err as Error).message }, "competitor media research failed");
+    }
+  }
+  try {
+    await buildDesignBrief();
+  } catch (err) {
+    logger.warn({ err: (err as Error).message }, "design brief failed");
   }
   const body = changes.length ? `Changes detected this week:\n- ${changes.join("\n- ")}` : `No major changes detected across ${competitors.length} tracked schools.`;
   await notify({ event: "competitor_report", title: "Weekly competitor intelligence report", body, dedupeKey: `competitors:${new Date().toISOString().slice(0, 10)}` });
   return { checked: competitors.length, changes };
+}
+
+/** Finds a competitor's Instagram and Facebook from its website/CBSE record when they are missing (once a week at most). */
+export async function fillMissingHandles(c: Competitor): Promise<Competitor> {
+  if (c.instagramUsername && c.facebookUrl) return c;
+  const r = await lookupCompetitor({ name: c.name, website: c.website ?? undefined, affiliation: c.cbseAffiliation ?? undefined, instagramUsername: c.instagramUsername ?? undefined, facebookUrl: c.facebookUrl ?? undefined });
+  const data: Partial<Competitor> = {};
+  if (!c.instagramUsername && r.instagramUsername) Object.assign(data, { instagramUsername: r.instagramUsername, instagramUrl: r.instagramUrl, followers: r.followers ?? c.followers });
+  if (!c.facebookUrl && r.facebookUrl) data.facebookUrl = r.facebookUrl;
+  if (!Object.keys(data).length) return c;
+  const sources = [...(((c.sources as { url: string }[] | null) ?? [])), ...r.sources.map((s) => ({ url: s.url, title: s.what, accessedAt: new Date().toISOString() }))];
+  return prisma.competitor.update({ where: { id: c.id }, data: { ...data, sources } });
 }
 
 async function refreshOne(c: Competitor): Promise<string[]> {

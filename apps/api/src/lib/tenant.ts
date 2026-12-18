@@ -52,6 +52,7 @@ export const CHILD_MODELS: Record<string, string> = {
   ContentVersion: "post",
   PublishingAttempt: "job",
   CompetitorObservation: "competitor",
+  CompetitorPost: "competitor",
   AdmissionClass: "campaign",
   LinkClick: "link",
 };

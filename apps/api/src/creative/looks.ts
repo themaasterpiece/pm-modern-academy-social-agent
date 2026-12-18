@@ -30,10 +30,12 @@ const CTAS: CtaStyle[] = ["pill", "outline", "arrow"];
 const SCALES = [0.9, 1, 1.12, 1.22];
 
 /** Deterministic look for a seed; layouts in `avoid` (recently used) are skipped when possible. */
-export function pickLook(seed: number, avoid: string[] = []): Look {
+export function pickLook(seed: number, avoid: string[] = [], preferred: string[] = []): Look {
   const s = Math.abs(seed | 0);
   const free = PHOTO_LAYOUTS.filter((l) => !avoid.includes(l));
-  const pool = free.length ? free : [...PHOTO_LAYOUTS];
+  // The competitor design brief's preferred layouts are used about two times in three, while still avoiding repeats.
+  const liked = free.filter((l) => preferred.includes(l));
+  const pool = liked.length && s % 3 !== 2 ? liked : free.length ? free : [...PHOTO_LAYOUTS];
   return {
     layout: pool[s % pool.length],
     type: TYPES[Math.floor(s / 7) % TYPES.length],

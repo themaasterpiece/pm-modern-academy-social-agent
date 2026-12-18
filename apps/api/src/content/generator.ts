@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { SIZES, type TemplateName } from "../creative/templates.js";
 import { PHOTO_LAYOUTS, pickLook, type Look } from "../creative/looks.js";
+import { getDesignBrief } from "../research/media.js";
 import { prisma, prismaBase } from "../lib/db.js";
 import { currentOrgId, DEFAULT_ORG_ID, hasOrgContext, withOrg } from "../lib/tenant.js";
 import { sha256 } from "../lib/crypto.js";
@@ -282,7 +283,7 @@ export async function buildCreatives(post: ContentPost, copy: Copy): Promise<Med
   const finals: MediaAsset[] = [];
   // A fresh design on every (re)generation: different layout from the last few posts, and a different look
   // when the same post is regenerated.
-  const look: Look = pickLook(seed + (await prisma.contentVersion.count({ where: { postId: post.id } })) * 7919, await recentLayouts(post.id));
+  const look: Look = pickLook(seed + (await prisma.contentVersion.count({ where: { postId: post.id } })) * 7919, await recentLayouts(post.id), (await getDesignBrief().catch(() => null))?.preferredLayouts);
   await prisma.postMedia.deleteMany({ where: { postId: post.id } });
 
   const template = copy.template as TemplateName;

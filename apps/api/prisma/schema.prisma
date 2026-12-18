@@ -598,9 +598,38 @@ model Competitor {
   updatedAt       DateTime @updatedAt @db.Timestamptz(3)
 
   observations CompetitorObservation[]
+  posts        CompetitorPost[]
 
   @@index([organizationId])
   @@unique([organizationId, name])
+}
+
+/// A competitor's public post, analysed for design (attributes only: the picture itself is never stored).
+model CompetitorPost {
+  id             String     @id @default(cuid())
+  competitorId   String
+  competitor     Competitor @relation(fields: [competitorId], references: [id], onDelete: Cascade)
+  platform       String // INSTAGRAM | FACEBOOK
+  externalId     String
+  mediaType      String // IMAGE | CAROUSEL | REEL | VIDEO
+  permalink      String?
+  postedAt       DateTime?  @db.Timestamptz(3)
+  likes          Int?
+  comments       Int?
+  engagementRate Float? // (likes + comments) / followers
+  captionExcerpt String?
+  slides         Int?
+  durationSec    Float?
+  width          Int?
+  height         Int?
+  palette        Json? // [{hex, share}]
+  visual         Json? // brightness, saturation, contrast
+  attributes     Json? // design analysis by a vision model
+  analyzedAt     DateTime?  @db.Timestamptz(3)
+  createdAt      DateTime   @default(now()) @db.Timestamptz(3)
+
+  @@unique([competitorId, externalId])
+  @@index([competitorId, postedAt])
 }
 
 model CompetitorObservation {
