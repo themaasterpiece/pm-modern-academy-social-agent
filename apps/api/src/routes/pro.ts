@@ -9,7 +9,10 @@ import { istNow } from "../lib/time.js";
 import { enqueueSystem } from "../jobs/queues.js";
 import { PROVIDER_CATALOG } from "../ai/catalog.js";
 import { idParam, parse } from "./_util.js";
-import { estimateCost, FORMAT_INFO, getProSettings, PRO_FORMATS, proStatus, requirePro, updateProSettings } from "../pro/config.js";
+import { estimateCost, FORMAT_INFO, getProSettings, PRO_FORMATS, proStatus, requirePro, requireProUser, updateProSettings, userMayUsePro } from "../pro/config.js";
+import { currentOrgId, DEFAULT_ORG_ID, withOrg } from "../lib/tenant.js";
+import { notify } from "../notify/index.js";
+import { env } from "../config/env.js";
 import { falKey, verifyFalWebhook } from "../pro/fal.js";
 import { handleFalWebhook, startProJob } from "../pro/pipeline.js";
 import { validateForMeta } from "../pro/validator.js";
@@ -66,13 +69,16 @@ async function jobView(id: string) {
 
 export async function proRoutes(app: FastifyInstance) {
   /** Plan, prices and whether the pieces Pro needs are set up. Open to every signed-in user (drives the menu lock). */
-  app.get("/status", { preHandler: requireAuth() }, async () => {
+  app.get("/status", { preHandler: requireAuth() }, async (req) => {
     const [plan, pro, key, voice] = await Promise.all([
       proStatus(), getProSettings(), falKey(),
       prisma.aiProviderConfig.findFirst({ where: { provider: "azure_tts", enabled: true, encryptedApiKey: { not: null } }, select: { id: true } }),
     ]);
+    const request = await prisma.systemSetting.findUnique({ where: { key: `proRequest:${currentOrgId()}` } });
     return {
       ...plan,
+      canUse: await userMayUsePro({ ...req.user!, isSuperAdmin: req.sessionUser?.isSuperAdmin }),
+      requested: (request?.value as { at?: string } | undefined)?.at ?? null,
       formats: PRO_FORMATS.map((f) => ({ id: f, ...FORMAT_INFO[f], estimateUsd: estimateCost(f, pro.prices) })),
       ready: { fal: !!key, falCapUsd: key?.monthlyCapUsd ?? null, voice: !!voice, presenter: !!pro.presenterMediaId && pro.presenterConsent },
     };
@@ -106,12 +112,48 @@ export async function proRoutes(app: FastifyInstance) {
     };
   });
 
+  /** Subscription & access (organization owner/admin): who in the team may use Pro Studio. */
+  app.get("/access", { preHandler: requireAuth("users:manage") }, async () => {
+    const [plan, pro, members] = await Promise.all([
+      proStatus(), getProSettings(),
+      prisma.membership.findMany({ where: { organizationId: currentOrgId(), active: true }, include: { user: { select: { id: true, name: true, email: true, active: true } } }, orderBy: { createdAt: "asc" } }),
+    ]);
+    const request = await prisma.systemSetting.findUnique({ where: { key: `proRequest:${currentOrgId()}` } });
+    return {
+      ...plan, requested: (request?.value as { at?: string } | undefined)?.at ?? null,
+      members: members.filter((m) => m.user.active).map((m) => ({
+        id: m.user.id, name: m.user.name, email: m.user.email, role: m.role,
+        allowed: m.role === "OWNER" || m.role === "ADMIN" || (m.role === "EDITOR" && pro.allowedUserIds.includes(m.user.id)),
+        fixed: m.role !== "EDITOR",
+      })),
+    };
+  });
+  app.put("/access", { preHandler: requireAuth("users:manage") }, async (req) => {
+    const b = parse(z.object({ userIds: z.array(z.string().max(60)).max(500) }), req.body);
+    const editors = await prisma.membership.findMany({ where: { organizationId: currentOrgId(), role: "EDITOR", userId: { in: b.userIds } }, select: { userId: true } });
+    await updateProSettings({ allowedUserIds: editors.map((e) => e.userId) }, req.user!.id);
+    await audit({ userId: req.user!.id, action: "pro.access_updated", entityType: "setting", entityId: "pro", details: { allowed: editors.length } });
+    return { allowedUserIds: editors.map((e) => e.userId) };
+  });
+  /** Owner asks the platform owner to switch this organization to Pro (nothing is charged automatically). */
+  app.post("/request", { preHandler: requireAuth("users:manage"), config: { rateLimit: { max: 5, timeWindow: "1 hour" } } }, async (req) => {
+    const b = parse(z.object({ note: z.string().max(500).optional() }), req.body);
+    const org = req.org!;
+    if ((await proStatus()).active) throw badRequest("Pro is already active for this organization");
+    const at = new Date().toISOString();
+    await prisma.systemSetting.upsert({ where: { key: `proRequest:${org.id}` }, create: { key: `proRequest:${org.id}`, value: { at, by: req.user!.id, note: b.note ?? null }, updatedBy: req.user!.id }, update: { value: { at, by: req.user!.id, note: b.note ?? null }, updatedBy: req.user!.id } });
+    const who = req.user!.name || "The owner";
+    await withOrg(DEFAULT_ORG_ID, () => notify({ event: "system", severity: "info", title: `Pro requested: ${org.name}`, body: `${who} asked to subscribe ${org.name} to Pro.${b.note ? ` Note: ${b.note}` : ""} Switch it on in Organizations → Edit → Pro plan.`, data: { url: `${env.APP_BASE_URL.replace(/\/$/, "")}/admin/` }, dedupeKey: `prorequest:${org.id}:${at.slice(0, 10)}` }));
+    await audit({ userId: req.user!.id, action: "pro.requested", entityType: "organization", entityId: org.id, details: { note: b.note } });
+    return { requested: at };
+  });
+
   app.post("/estimate", { preHandler: requireAuth() }, async (req) => {
     const b = parse(z.object({ format: FORMAT, scenes: z.number().int().min(1).max(12).optional(), seconds: z.number().min(3).max(90).optional(), slides: z.number().int().min(1).max(10).optional() }), req.body);
     return { usd: estimateCost(b.format, (await getProSettings()).prices, b) };
   });
 
-  app.post("/jobs", { preHandler: [requireAuth("content:edit"), requirePro()], config: { rateLimit: { max: 20, timeWindow: "10 minutes" } } }, async (req) => {
+  app.post("/jobs", { preHandler: [requireAuth("content:edit"), requireProUser()], config: { rateLimit: { max: 20, timeWindow: "10 minutes" } } }, async (req) => {
     const b = parse(z.object({
       format: FORMAT, idea: z.string().trim().min(5, "Describe the post in a sentence or two").max(2000), channels: z.array(PLATFORM).min(1),
       tone: z.string().max(60).optional(), language: z.enum(["en", "hi", "hinglish"]).default("en"),
@@ -144,7 +186,7 @@ export async function proRoutes(app: FastifyInstance) {
   });
 
   /** Retries a failed job from the stage where it stopped (finished pictures and clips are kept, so they are not paid for twice). */
-  app.post("/jobs/:id/retry", { preHandler: [requireAuth("content:edit"), requirePro()] }, async (req) => {
+  app.post("/jobs/:id/retry", { preHandler: [requireAuth("content:edit"), requireProUser()] }, async (req) => {
     const { id } = parse(idParam, req.params);
     const job = await prisma.proJob.findUniqueOrThrow({ where: { id }, include: { tasks: true } });
     if (job.status === "running" || job.status === "ready") throw badRequest("This job is not stopped");

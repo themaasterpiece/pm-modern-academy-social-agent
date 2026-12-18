@@ -12,7 +12,7 @@ import { loadBrandContext } from "../creative/compose.js";
 import { checkPost } from "../content/safety.js";
 import { snapshotVersion } from "../content/versions.js";
 import { buildProductionSpec, type ProductionSpec } from "./promptArchitect.js";
-import { estimateCost, getProSettings, isReel, type ProFormat, type ProSettings } from "./config.js";
+import { estimateCost, getProSettings, isReel, proStatus, type ProFormat, type ProSettings } from "./config.js";
 import { falKey, falResult, falStatus, falSubmit, resultUrl } from "./fal.js";
 import { synthesizeVoiceover, type WordTime } from "./voice.js";
 import { assembleReel, buildAss, renderCard, type ReelPart } from "./assembler.js";
@@ -44,6 +44,12 @@ export async function runProStep(jobId: string): Promise<{ stage: string }> {
   if (!job || job.status !== "running") return { stage: job?.stage ?? "missing" };
   const format = job.format as ProFormat;
   const pro = await getProSettings();
+  // Pro follows the licence: when the subscription (or the organization's paid period) ends, unfinished jobs stop.
+  const plan = await proStatus();
+  if (!plan.active) {
+    await failJob(jobId, plan.reason === "pro_ended" ? "The Pro subscription ended before this job finished." : "Pro is not active for this organization.");
+    return { stage: "failed" };
+  }
   try {
     switch (job.stage as Stage) {
       case "prompt": {

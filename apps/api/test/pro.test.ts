@@ -11,7 +11,8 @@ import { buildAss, chunkWords } from "../src/pro/assembler.js";
 import { estimateWordTimes } from "../src/pro/voice.js";
 import { verifyFalWebhook } from "../src/pro/fal.js";
 import { pollFal, proTags, runProStep } from "../src/pro/pipeline.js";
-import { estimateCost } from "../src/pro/config.js";
+import { estimateCost, proStatus } from "../src/pro/config.js";
+import { proExpiryReminders } from "../src/lib/orgExpiry.js";
 import { api, createUser, login, startApp, stopApp, type Session } from "./helpers.js";
 
 // ── A fake fal.ai queue: accepts any model, finishes at once, serves a picture of the requested size. ──
@@ -119,10 +120,18 @@ describe("Pro building blocks", () => {
 });
 
 describe("Pro plan and Studio", () => {
-  it("is locked on the Basic plan and opened by the platform owner", async () => {
+  it("is locked on the Basic plan; the organization's admin can request it and the platform owner switches it on", async () => {
     const admin = await createUser("ADMIN", "proadmin@test.local");
     const st = (await api(admin).get("/api/pro/status")).json();
     expect(st.active).toBe(false);
+    const editor = await createUser("EDITOR", "proeditor-req@test.local");
+    expect((await api(editor).post("/api/pro/request", {})).statusCode).toBe(403);
+    const rq = await api(admin).post("/api/pro/request", { note: "Please enable for admissions season" });
+    expect(rq.statusCode).toBe(200);
+    expect((await api(admin).get("/api/pro/status")).json().requested).toBeTruthy();
+    const row = (await api(owner).get("/api/admin/orgs")).json().find((o: { id: string }) => o.id === DEFAULT_ORG_ID);
+    expect(row.proRequestedAt).toBeTruthy();
+    expect(await prisma.notification.count({ where: { title: { startsWith: "Pro requested" } } })).toBeGreaterThan(0);
     expect((await api(admin).post("/api/pro/jobs", { format: "photo_post", idea: "Science week fun", channels: ["INSTAGRAM"] })).statusCode).toBe(402);
     expect((await api(admin).patch(`/api/admin/orgs/${DEFAULT_ORG_ID}`, { plan: "pro" })).statusCode).toBe(403);
     const up = await api(owner).patch(`/api/admin/orgs/${DEFAULT_ORG_ID}`, { plan: "pro", proPriceMonthly: 2999 });
@@ -197,6 +206,24 @@ describe("Pro plan and Studio", () => {
     expect(video.durationSec!).toBeLessThanOrEqual(90);
   }, 180_000);
 
+  it("editors need the owner's permission; owners and admins always have it", async () => {
+    const editor = await createUser("EDITOR", "proeditor@test.local");
+    const body = { format: "photo_post", idea: "Library reading hour", channels: ["FACEBOOK"] };
+    expect((await api(editor).get("/api/pro/status")).json().canUse).toBe(false);
+    const denied = await api(editor).post("/api/pro/jobs", body);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().error).toBe("pro_not_allowed");
+    expect((await api(editor).get("/api/pro/access")).statusCode).toBe(403);
+    const acc = (await api(owner).get("/api/pro/access")).json();
+    expect(acc.members.find((m: { email: string }) => m.email === "proeditor@test.local")).toMatchObject({ allowed: false, fixed: false });
+    expect(acc.members.find((m: { role: string }) => m.role === "OWNER")).toMatchObject({ allowed: true, fixed: true });
+    expect((await api(owner).put("/api/pro/access", { userIds: [editor.userId] })).statusCode).toBe(200);
+    expect((await api(editor).get("/api/pro/status")).json().canUse).toBe(true);
+    expect((await api(editor).post("/api/pro/jobs", body)).statusCode).toBe(200);
+    await api(owner).put("/api/pro/access", { userIds: [] });
+    expect((await api(editor).post("/api/pro/jobs", body)).statusCode).toBe(403);
+  });
+
   it("can cancel and retry a job without paying twice for finished pictures", async () => {
     const r = await api(owner).post("/api/pro/jobs", { format: "photo_post", idea: "Library reading hour", channels: ["FACEBOOK"] });
     const jobId = r.json().id;
@@ -204,5 +231,41 @@ describe("Pro plan and Studio", () => {
     const re = await api(owner).post(`/api/pro/jobs/${jobId}/retry`);
     expect(re.statusCode).toBe(200);
     expect(re.json()).toMatchObject({ status: "running", stage: "prompt" });
+  });
+
+  it("follows the licence: Pro needs an end date, stays within the paid period, and switches off when it ends", async () => {
+    const created = await api(owner).post("/api/admin/orgs", { name: "Pro Licence School", expiresAt: "2099-03-31" });
+    const org = created.json().org;
+    expect((await api(owner).patch(`/api/admin/orgs/${org.id}`, { plan: "pro" })).json().message).toMatch(/paid until/);
+    expect((await api(owner).patch(`/api/admin/orgs/${org.id}`, { plan: "pro", proUntil: "2100-01-01" })).json().message).toMatch(/beyond/);
+    const ok = await api(owner).patch(`/api/admin/orgs/${org.id}`, { plan: "pro", proUntil: "2099-01-31", proPriceMonthly: 1500 });
+    expect(ok.json()).toMatchObject({ plan: "pro", proUntil: "2099-01-31", proActive: true });
+    expect((await proStatus(org.id)).active).toBe(true);
+
+    // 20 days before the end: the 30-day reminder (once), then 10 days before: the 15-day one.
+    const end = new Date("2099-01-31T18:00:00Z");
+    const r1 = await proExpiryReminders(new Date(end.getTime() - 20 * 86400_000));
+    expect(r1.sent).toContain("pro-licence-school:30");
+    expect((await proExpiryReminders(new Date(end.getTime() - 19 * 86400_000))).sent).not.toContain("pro-licence-school:30");
+    expect((await proExpiryReminders(new Date(end.getTime() - 10 * 86400_000))).sent).toContain("pro-licence-school:15");
+
+    // After the end date Pro is off (Basic keeps working), and the platform owner is told.
+    const after = new Date(end.getTime() + 86400_000);
+    expect(await proStatus(org.id, after)).toMatchObject({ active: false, reason: "pro_ended" });
+    expect((await proExpiryReminders(after)).sent).toContain("pro-licence-school:end");
+    expect(await prismaBase.notification.count({ where: { organizationId: DEFAULT_ORG_ID, title: { startsWith: "Pro Licence School: Pro" } } })).toBe(3);
+
+    // An ended Pro refuses new jobs and stops unfinished ones.
+    await api(owner).patch(`/api/admin/orgs/${DEFAULT_ORG_ID}`, { proUntil: "2020-01-01" });
+    const admin = await createUser("ADMIN", "proadmin@test.local");
+    const refused = await api(admin).post("/api/pro/jobs", { format: "photo_post", idea: "Library reading hour", channels: ["FACEBOOK"] });
+    expect(refused.statusCode).toBe(402);
+    expect(refused.json().message).toMatch(/ended/);
+    const running = await prismaBase.proJob.findFirst({ where: { organizationId: DEFAULT_ORG_ID, status: "running" } });
+    if (running) {
+      await withOrg(DEFAULT_ORG_ID, () => runProStep(running.id));
+      expect((await prismaBase.proJob.findUniqueOrThrow({ where: { id: running.id } })).error).toMatch(/subscription ended/);
+    }
+    await api(owner).patch(`/api/admin/orgs/${DEFAULT_ORG_ID}`, { proUntil: null });
   });
 });

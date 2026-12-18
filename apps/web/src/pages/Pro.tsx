@@ -26,16 +26,30 @@ const TONES = ["Warm and caring", "Proud and celebratory", "Informative", "Energ
 
 /** Shown instead of a Pro page on the Basic plan. */
 function ProLocked({ status }: { status: any }) {
+  const { can } = useAuth();
+  const { busy, run } = useAction();
+  const [requested, setRequested] = useState<string | null>(status?.requested ?? null);
+  const [note, setNote] = useState("");
+  const ask = () => run(async () => { const r = await api.post("/api/pro/request", { note: note || undefined }); setRequested(r.requested); }, "Request sent to the platform administrator");
   return (
     <div className="mx-auto max-w-2xl">
       <Card>
         <div className="flex items-start gap-4">
           <div className="rounded-xl bg-amber-100 p-3"><Crown className="size-7 text-amber-600" /></div>
           <div className="space-y-2">
-            <h2 className="text-lg font-semibold">Pro Studio is part of the Pro plan</h2>
+            <h2 className="text-lg font-semibold">{status?.reason === "pro_ended" ? "Your Pro subscription has ended" : status?.reason === "org_expired" ? "Your account has expired" : "Pro Studio is part of the Pro plan"}</h2>
+            {status?.reason === "pro_ended" && status.proUntil && <p className="text-sm text-red-700">Pro was paid up to {fmtIst(status.proUntil, { day: "2-digit", month: "short", year: "numeric" })}. Your posts and media are kept; ask the platform administrator to renew.</p>}
             <p className="text-sm text-slate-600">Pro makes studio-quality Reels and posts with premium AI: a talking presenter (avatar Reels), cinematic video, animated explainers, photo Reels with voiceover and subtitles, and designed carousels, all sent to your Approval Queue as usual.</p>
             <p className="text-sm">{status?.price != null ? <>Price: <strong>₹{status.price} per month</strong>, plus the AI usage on your own fal.ai account.</> : "Ask the platform administrator for the price."}</p>
-            <p className="text-sm text-slate-600">To upgrade, contact the platform administrator. Your Basic features keep working as they are.</p>
+            <p className="text-sm text-slate-600">Each organization subscribes separately. Your Basic features keep working as they are.</p>
+            {status?.reason === "org_expired" ? null : can("users:manage") ? (
+              requested ? <p className="rounded-lg bg-emerald-50 p-2.5 text-sm text-emerald-800" data-testid="pro-requested">Request sent on {fmtIst(requested)}. The platform administrator will switch Pro on for you.</p> : (
+                <div className="space-y-2">
+                  <input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note for the administrator (optional)" maxLength={500} />
+                  <button className="btn-primary" disabled={busy} onClick={ask} data-testid="pro-request"><Crown className="size-4" /> {status?.reason === "pro_ended" ? "Ask to renew Pro" : "Request Pro for our organization"}</button>
+                </div>
+              )
+            ) : <p className="text-sm text-slate-600">Ask your organization's owner to request it.</p>}
           </div>
         </div>
       </Card>
@@ -82,8 +96,8 @@ function StudioInner() {
   const { busy, run } = useAction();
   const settings = useApi<any>("/api/pro/settings");
   const fmt = s?.formats?.find((f: any) => f.id === format);
-  const blocked = !s?.ready?.fal ? "Add your fal.ai key first (Pro providers & costs)." : format === "avatar_reel" && !s?.ready?.presenter ? "Avatar Reels need a presenter photo with written consent (Pro settings)." : format.endsWith("_reel") && !s?.ready?.voice ? "Voiceovers work best with Azure Speech (Settings → AI providers); a basic voice is used otherwise." : null;
-  const hardBlock = !s?.ready?.fal || (format === "avatar_reel" && !s?.ready?.presenter);
+  const blocked = !s?.canUse ? "Your organization's owner has not given you access to Pro Studio yet." : !s?.ready?.fal ? "Add your fal.ai key first (Pro providers & costs)." : format === "avatar_reel" && !s?.ready?.presenter ? "Avatar Reels need a presenter photo with written consent (Pro settings)." : format.endsWith("_reel") && !s?.ready?.voice ? "Voiceovers work best with Azure Speech (Settings → AI providers); a basic voice is used otherwise." : null;
+  const hardBlock = !s?.canUse || !s?.ready?.fal || (format === "avatar_reel" && !s?.ready?.presenter);
 
   const start = () => run(async () => {
     const job = await api.post("/api/pro/jobs", { format, idea, channels, tone, language });
@@ -134,7 +148,7 @@ function StudioInner() {
                 {" "}· Subtitles {settings.data.subtitles ? "on" : "off"} · Logo {settings.data.watermark ? "on" : "off"} · <Link className="underline" to="/pro/settings">change</Link>
               </div>
             )}
-            {blocked && <div className={`flex items-start gap-2 rounded-lg p-2.5 text-sm ${hardBlock ? "bg-amber-50 text-amber-900" : "bg-sky-50 text-sky-900"}`}><AlertTriangle className="mt-0.5 size-4 shrink-0" /><span>{blocked} {hardBlock && <Link className="underline" to={!s?.ready?.fal ? "/pro/providers" : "/pro/settings"}>Set it up</Link>}</span></div>}
+            {blocked && <div className={`flex items-start gap-2 rounded-lg p-2.5 text-sm ${hardBlock ? "bg-amber-50 text-amber-900" : "bg-sky-50 text-sky-900"}`}><AlertTriangle className="mt-0.5 size-4 shrink-0" /><span>{blocked} {hardBlock && s?.canUse && <Link className="underline" to={!s?.ready?.fal ? "/pro/providers" : "/pro/settings"}>Set it up</Link>}</span></div>}
             <div className="flex flex-wrap items-center gap-3">
               <button className="btn-primary" disabled={busy || hardBlock || idea.trim().length < 5 || !channels.length} onClick={start} data-testid="pro-generate">
                 {busy ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />} Generate
@@ -484,6 +498,52 @@ function SettingsInner() {
         </div>
       </Card>
       <MediaPicker open={pick} onClose={() => setPick(false)} onPick={(m) => { setPortrait(m.url); setF({ ...f, presenterMediaId: m.id }); }} />
+    </div>
+  );
+}
+
+// ───────────────────────── Subscription & access ─────────────────────────
+
+/** Organization owner/admin: the subscription, and which team members may use Pro Studio. */
+export function ProAccess() {
+  const { can } = useAuth();
+  const status = useApi<any>("/api/pro/status");
+  const q = useApi<any>(can("users:manage") ? "/api/pro/access" : null);
+  const { busy, run } = useAction();
+  const [allowed, setAllowed] = useState<string[] | null>(null);
+  useEffect(() => { if (q.data && !allowed) setAllowed(q.data.members.filter((m: any) => m.allowed && !m.fixed).map((m: any) => m.id)); }, [q.data]);
+  if (!can("users:manage")) return <ErrorBox error="Only the organization's owner or admin can manage Pro access." />;
+  if (q.error || status.error) return <ErrorBox error={(q.error || status.error)!} />;
+  if (!q.data || !status.data || !allowed) return <Loading />;
+  const d = q.data;
+  const save = () => run(async () => { await api.put("/api/pro/access", { userIds: allowed }); q.reload(); }, "Access saved");
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Subscription & access" subtitle="Pro is subscribed separately by each organization. The platform administrator switches it on; you decide who in your team can use it." />
+      <Card title="Subscription">
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <PlanBadge status={status.data} />
+          {d.price != null && <span>₹{d.price} per month</span>}
+          {d.proUntil && <span className="text-slate-600">Paid until {fmtIst(d.proUntil, { day: "2-digit", month: "short", year: "numeric" })}</span>}
+          {!d.active && (d.requested ? <span className="text-emerald-700">Requested on {fmtIst(d.requested)}</span> : <Link className="btn-primary" to="/pro">Request Pro</Link>)}
+        </div>
+        <p className="mt-2 text-xs text-slate-500">AI usage is paid separately on your own fal.ai account, with the monthly limit you set in Pro providers & costs.</p>
+      </Card>
+      <Card title="Who can use Pro Studio" actions={<button className="btn-primary" disabled={busy} onClick={save} data-testid="pro-access-save"><Save className="size-4" /> Save</button>}>
+        <table className="table">
+          <thead><tr><th>Name</th><th>Role</th><th>Can use Pro Studio</th></tr></thead>
+          <tbody>{d.members.map((m: any) => (
+            <tr key={m.id}>
+              <td><div className="font-medium">{m.name}</div><div className="text-xs text-slate-500">{m.email}</div></td>
+              <td className="text-xs">{m.role.toLowerCase()}</td>
+              <td>{m.fixed
+                ? <span className="text-xs text-slate-500">{m.role === "OWNER" || m.role === "ADMIN" ? "Always (owner/admin)" : "Not possible for this role"}</span>
+                : <Toggle checked={allowed.includes(m.id)} onChange={(v) => setAllowed(v ? [...allowed, m.id] : allowed.filter((x) => x !== m.id))} label={allowed.includes(m.id) ? "Allowed" : "Not allowed"} />}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+        <p className="mt-2 text-xs text-slate-500">Allowed editors can create Pro jobs (which spend fal.ai credit). Publishing still needs the usual approval rights.</p>
+      </Card>
     </div>
   );
 }

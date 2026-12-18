@@ -46,11 +46,13 @@ export interface ProSettings {
   watermark: boolean;
   /** 0–1: background music level under the voice (music = Media Library audio tagged "music"). */
   musicVolume: number;
+  /** Editors/viewers the owner allowed to use Pro Studio (owners and admins always can). */
+  allowedUserIds: string[];
 }
 
 export const DEFAULT_PRO: ProSettings = {
   models: DEFAULT_MODELS, prices: DEFAULT_PRICES, presenterMediaId: null, presenterConsent: false, presenterName: "",
-  voiceEn: "en-IN-NeerjaNeural", voiceHi: "hi-IN-SwaraNeural", subtitles: true, watermark: true, musicVolume: 0.18,
+  voiceEn: "en-IN-NeerjaNeural", voiceHi: "hi-IN-SwaraNeural", subtitles: true, watermark: true, musicVolume: 0.18, allowedUserIds: [],
 };
 
 const key = () => `pro:${currentOrgId()}`;
@@ -68,18 +70,50 @@ export async function updateProSettings(patch: Partial<ProSettings>, userId?: st
   return next;
 }
 
-/** Whether the current organization has the Pro plan (and it has not ended). */
-export async function proStatus(orgId = currentOrgId()): Promise<{ active: boolean; plan: string; proUntil: Date | null; price: number | null }> {
-  const o = await prismaBase.organization.findUnique({ where: { id: orgId }, select: { plan: true, proUntil: true, proPriceMonthly: true } });
-  const active = o?.plan === "pro" && (!o.proUntil || o.proUntil > new Date());
-  return { active, plan: o?.plan ?? "basic", proUntil: o?.proUntil ?? null, price: o?.proPriceMonthly ?? null };
+/**
+ * Whether the current organization has Pro right now. The platform owner switches Pro on per organization; it is
+ * active only while its Pro end date has not passed AND the organization itself is active and within its paid period.
+ */
+export async function proStatus(orgId = currentOrgId(), now = new Date()): Promise<{ active: boolean; plan: string; proUntil: Date | null; price: number | null; reason: string | null }> {
+  const o = await prismaBase.organization.findUnique({ where: { id: orgId }, select: { plan: true, proUntil: true, proPriceMonthly: true, status: true, expiresAt: true } });
+  let reason: string | null = null;
+  if (!o || o.plan !== "pro") reason = "not_subscribed";
+  else if (o.proUntil && o.proUntil <= now) reason = "pro_ended";
+  else if (o.status !== "active") reason = "org_paused";
+  else if (o.expiresAt && o.expiresAt <= now) reason = "org_expired";
+  return { active: !reason, plan: o?.plan ?? "basic", proUntil: o?.proUntil ?? null, price: o?.proPriceMonthly ?? null, reason };
 }
 
 /** Route guard: Pro features need the Pro plan (the platform owner always has access). */
 export function requirePro() {
   return async (req: FastifyRequest) => {
     if (req.sessionUser?.isSuperAdmin) return;
-    if (!(await proStatus()).active) throw new AppError(402, "pro_required", "This is a Pro feature. Ask the platform administrator to upgrade your organization to Pro.");
+    const st = await proStatus();
+    if (!st.active) {
+      const msg = st.reason === "pro_ended" ? "Your Pro subscription has ended. Contact the platform administrator to renew it."
+        : st.reason === "org_expired" ? "Your account has expired, so Pro is off. Contact the platform administrator to renew."
+        : "This is a Pro feature. Ask the platform administrator to upgrade your organization to Pro.";
+      throw new AppError(402, "pro_required", msg);
+    }
+  };
+}
+
+/** Whether this user may use Pro Studio in the current organization: owners/admins always, others if the owner allowed them. */
+export async function userMayUsePro(user: { id: string; role: string; isSuperAdmin?: boolean } | undefined): Promise<boolean> {
+  if (!user) return false;
+  if (user.isSuperAdmin || user.role === "OWNER" || user.role === "ADMIN") return true;
+  if (user.role === "UPLOADER" || user.role === "VIEWER") return false;
+  return (await getProSettings()).allowedUserIds.includes(user.id);
+}
+
+/** Route guard for making Pro jobs: the organization has Pro, and this user is allowed to use it. */
+export function requireProUser() {
+  const plan = requirePro();
+  return async (req: FastifyRequest) => {
+    await plan(req);
+    if (!(await userMayUsePro({ ...req.user!, isSuperAdmin: req.sessionUser?.isSuperAdmin }))) {
+      throw new AppError(403, "pro_not_allowed", "Your organization's owner has not given you access to Pro Studio. Ask them to allow you in Pro Studio → Subscription & access.");
+    }
   };
 }
 

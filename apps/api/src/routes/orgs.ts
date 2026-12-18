@@ -127,17 +127,18 @@ const createOrgBody = z.object({
 });
 
 async function orgRow(o: Organization) {
-  const [members, owners, accounts, posts, invite] = await Promise.all([
+  const [members, owners, accounts, posts, invite, proReq] = await Promise.all([
     prismaBase.membership.count({ where: { organizationId: o.id, active: true } }),
     prismaBase.membership.findMany({ where: { organizationId: o.id, active: true, role: "OWNER" }, include: { user: { select: { email: true, name: true } } } }),
     prismaBase.socialAccount.findMany({ where: { organizationId: o.id, active: true }, select: { platform: true, name: true, status: true } }),
     prismaBase.contentPost.count({ where: { organizationId: o.id, status: "PUBLISHED" } }),
     prismaBase.invite.findFirst({ where: { organizationId: o.id, usedAt: null, expiresAt: { gt: new Date() } }, orderBy: { createdAt: "desc" }, select: { email: true, expiresAt: true, role: true } }),
+    prismaBase.systemSetting.findFirst({ where: { key: `proRequest:${o.id}` } }),
   ]);
   return {
     id: o.id, slug: o.slug, name: o.name, status: o.status, isDefault: o.isDefault, aiDailyLimit: o.aiDailyLimit, createdAt: o.createdAt,
     expiresAt: expiryDate(o.expiresAt), expired: isExpired(o), daysLeft: o.expiresAt ? daysLeft(o.expiresAt) : null,
-    plan: o.plan, proPriceMonthly: o.proPriceMonthly, proUntil: expiryDate(o.proUntil),
+    plan: o.plan, proPriceMonthly: o.proPriceMonthly, proUntil: expiryDate(o.proUntil), proActive: o.plan === "pro" && (!o.proUntil || o.proUntil > new Date()) && !isExpired(o), proDaysLeft: o.proUntil ? daysLeft(o.proUntil) : null, proRequestedAt: o.plan === "pro" ? null : ((proReq?.value as { at?: string } | null)?.at ?? null),
     url: orgUrl(o.slug), members, owners: owners.map((m) => m.user), accounts, publishedPosts: posts, pendingInvite: invite,
   };
 }
@@ -179,7 +180,15 @@ export async function adminRoutes(app: FastifyInstance) {
     if (!org || org.status === "archived") throw new AppError(404, "not_found", "Organization not found");
     if (org.id === DEFAULT_ORG_ID && b.status && b.status !== "active") throw badRequest("The main organization cannot be paused or archived");
     if (org.id === DEFAULT_ORG_ID && b.expiresAt) throw badRequest("The main organization does not expire");
-    const { expiresAt, proUntil, ...rest } = b;
+    // Pro is a separate paid subscription with its own end date, which can't run past the organization's own paid period.
+    const nextPlan = b.plan ?? org.plan;
+    const nextProUntil = b.proUntil !== undefined ? (b.proUntil ? expiryFromDate(b.proUntil) : null) : org.proUntil;
+    const nextExpiry = b.expiresAt !== undefined ? (b.expiresAt ? expiryFromDate(b.expiresAt) : null) : org.expiresAt;
+    if (nextPlan === "pro" && org.id !== DEFAULT_ORG_ID && !nextProUntil) throw badRequest("Set the date Pro is paid until");
+    if (nextPlan === "pro" && nextProUntil && nextExpiry && nextProUntil > nextExpiry) throw badRequest("Pro can't be paid beyond the organization's own paid-until date. Extend that first.");
+    if (b.proUntil !== undefined && (nextProUntil?.getTime() ?? null) !== (org.proUntil?.getTime() ?? null)) await prismaBase.systemSetting.deleteMany({ where: { key: `proNotice:${org.id}` } });
+    if (b.plan === "pro") await prismaBase.systemSetting.deleteMany({ where: { key: `proRequest:${org.id}` } });
+        const { expiresAt, proUntil, ...rest } = b;
     const data: Record<string, unknown> = { ...rest };
     if (proUntil !== undefined) data.proUntil = proUntil ? expiryFromDate(proUntil) : null;
     if (expiresAt !== undefined) {

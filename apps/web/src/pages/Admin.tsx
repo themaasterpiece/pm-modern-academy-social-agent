@@ -82,7 +82,7 @@ export function Admin() {
               <td className="whitespace-nowrap text-xs">{o.isDefault ? <span className="text-slate-500">Never expires</span> : !o.expiresAt ? <span className="text-slate-500">No end date</span>
                 : o.expired ? <span className="font-medium text-red-700">Expired {fmtDay(o.expiresAt)}<br />read-only</span>
                 : <span className={o.daysLeft <= 30 ? "font-medium text-amber-700" : ""}>{fmtDay(o.expiresAt)}<br /><span className="text-slate-500">{o.daysLeft} days left</span></span>}</td>
-              <td className="whitespace-nowrap text-xs">{o.plan === "pro" ? <Badge className="bg-amber-100 text-amber-900">★ Pro{o.proPriceMonthly != null ? ` · ₹${o.proPriceMonthly}/mo` : ""}{o.proUntil ? ` · to ${fmtDay(o.proUntil)}` : ""}</Badge> : <span className="text-slate-500">Basic</span>}</td>
+              <td className="whitespace-nowrap text-xs">{o.plan === "pro" && !o.proActive ? <Badge className="bg-red-100 text-red-800">Pro ended{o.proUntil ? ` ${fmtDay(o.proUntil)}` : ""}</Badge> : o.plan === "pro" ? <Badge className="bg-amber-100 text-amber-900">★ Pro{o.proPriceMonthly != null ? ` · ₹${o.proPriceMonthly}/mo` : ""}{o.proUntil ? ` · to ${fmtDay(o.proUntil)}` : ""}</Badge> : o.proRequestedAt ? <Badge className="bg-sky-100 text-sky-800">Basic · Pro requested (use Edit)</Badge> : <span className="text-slate-500">Basic</span>}</td>
               <td>{o.status === "active" ? <Badge className="bg-emerald-100 text-emerald-800">active</Badge> : <Badge className="bg-amber-100 text-amber-800">paused</Badge>}</td>
               <td className="whitespace-nowrap text-right">
                 <button className="btn-ghost px-2 py-1 text-xs" disabled={busy} onClick={() => setEdit({ id: o.id, name: o.name, expiresAt: o.expiresAt ?? "", aiDailyLimit: o.aiDailyLimit == null ? "" : String(o.aiDailyLimit), isDefault: o.isDefault, plan: o.plan ?? "basic", proPriceMonthly: o.proPriceMonthly == null ? "" : String(o.proPriceMonthly), proUntil: o.proUntil ?? "" })}><Pencil className="size-3.5" /> Edit</button>
@@ -128,7 +128,7 @@ export function Admin() {
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Plan"><select className="input" value={edit.plan} onChange={(e) => setEdit({ ...edit, plan: e.target.value })}><option value="basic">Basic</option><option value="pro">Pro</option></select></Field>
               <Field label="Pro price / month (₹)" hint="Shown to them on the Pro page."><input className="input" inputMode="decimal" value={edit.proPriceMonthly} onChange={(e) => setEdit({ ...edit, proPriceMonthly: e.target.value.replace(/[^\d.]/g, "") })} /></Field>
-              <Field label="Pro until" hint="Empty = while the plan is Pro."><input className="input" type="date" value={edit.proUntil} onChange={(e) => setEdit({ ...edit, proUntil: e.target.value })} /></Field>
+              <Field label="Pro paid until" hint={edit.isDefault ? "Empty = no end date." : "Required. Can't be after the organization's paid-until date. Reminders go out 30 and 15 days before."}><input className="input" type="date" value={edit.proUntil} onChange={(e) => setEdit({ ...edit, proUntil: e.target.value })} /></Field>
             </div>
             <p className="mt-1 text-xs text-amber-900/80">fal.ai costs are paid with the organization's own fal.ai key (your shared keys are only used by the main organization).</p>
           </div>

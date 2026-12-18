@@ -10,7 +10,7 @@ import { buildDesignBrief, researchCompetitorMedia } from "../research/media.js"
 import { checkTokenHealth } from "../meta/oauth.js";
 import { enqueueGenerate } from "./queues.js";
 import { draftsDueForGeneration, sweepApprovals } from "../content/approvalDay.js";
-import { expiryReminders, liveOrgWhere } from "../lib/orgExpiry.js";
+import { expiryReminders, liveOrgWhere, proExpiryReminders } from "../lib/orgExpiry.js";
 import { pollFal, runProStep } from "../pro/pipeline.js";
 
 /** Default automation rules (cron in Asia/Kolkata). Admin can enable/disable and change schedules. */
@@ -25,7 +25,7 @@ export const DEFAULT_RULES = [
   { key: "competitor_refresh", name: "Competitor research refresh", cron: "0 3 * * 0", description: "Refreshes public competitor data, detects messaging changes and admission campaigns." },
   { key: "enquiry_trends", name: "Enquiry trends report", cron: "0 9 * * 1", description: "Weekly admission enquiry trend report." },
   { key: "monthly_strategy", name: "Monthly content strategy", cron: "0 10 25 * *", description: "Builds next month's content strategy and sends it to the administrator." },
-  { key: "org_expiry", name: "Subscription expiry reminders", cron: "0 9 * * *", description: "Reminds organizations and the platform owner 30 and 15 days before an organization's paid period ends, and when it ends." },
+  { key: "org_expiry", name: "Subscription expiry reminders", cron: "0 9 * * *", description: "Reminds organizations and the platform owner 30 and 15 days before an organization's paid period (and its Pro subscription) ends, and when it ends." },
   { key: "pro_poll", name: "Pro Studio: check fal.ai renders", cron: "* * * * *", description: "Every minute, collects finished fal.ai pictures and videos whose webhook did not arrive, and retries failed submissions." },
   { key: "cleanup", name: "Housekeeping", cron: "0 4 * * *", description: "Removes expired sessions and OAuth states." },
 ] as const;
@@ -68,7 +68,7 @@ export const TASKS: Record<string, (data?: Record<string, unknown>) => Promise<u
   },
   enquiry_trends: () => enquiryTrends(),
   monthly_strategy: (d) => monthlyStrategy(d?.month as string | undefined),
-  org_expiry: () => expiryReminders(),
+  org_expiry: async () => ({ ...(await expiryReminders()), pro: await proExpiryReminders() }),
   /** One Pro Studio job, started from the dashboard; runs the job's current stage. */
   pro_step: (d) => runProStep(String(d?.jobId)),
   pro_poll: () => pollFal(),

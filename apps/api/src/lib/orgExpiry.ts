@@ -86,3 +86,39 @@ async function sendExpiryNotice(o: { id: string; slug: string; name: string; exp
     await withOrg(DEFAULT_ORG_ID, () => notify({ event: "system", severity: stage === "30" ? "warning" : "critical", title, body, data: { url: `${env.APP_BASE_URL.replace(/\/$/, "")}/admin/` }, dedupeKey: key }));
   }
 }
+
+/**
+ * Daily: Pro subscription reminders (30 and 15 days before its end date, and when it ends), to the organization
+ * and to the platform owner. Sent once per end date; a new date (renewal) starts again.
+ */
+export async function proExpiryReminders(now = new Date()): Promise<{ sent: string[] }> {
+  const orgs = await prismaBase.organization.findMany({ where: { status: "active", plan: "pro", proUntil: { not: null } } });
+  const sent: string[] = [];
+  for (const o of orgs) {
+    const key = `proNotice:${o.id}`;
+    const row = await prismaBase.systemSetting.findUnique({ where: { key } });
+    const until = o.proUntil!.toISOString();
+    const done: string[] = (row?.value as { until?: string; stages?: string[] } | null)?.until === until ? ((row!.value as { stages?: string[] }).stages ?? []) : [];
+    const left = daysLeft(o.proUntil!, now);
+    const stage = o.proUntil! <= now ? "end" : left <= 15 ? "15" : left <= 30 ? "30" : null;
+    if (!stage || done.includes(stage)) continue;
+    const date = fmt(o.proUntil!);
+    const when = left <= 0 ? "today" : left === 1 ? "tomorrow" : `in ${left} days`;
+    const dk = `pro-expiry:${o.id}:${until.slice(0, 10)}:${stage}`;
+    const sev = stage === "30" ? "warning" : "critical";
+    try {
+      await withOrg(o.id, () => notify({ event: "system", severity: sev, title: stage === "end" ? "Your Pro subscription has ended" : `Your Pro subscription ends ${when} (${date})`,
+        body: stage === "end" ? `Pro Studio for ${o.name} ended on ${date}. Your Basic features keep working. Contact the platform administrator to renew Pro.` : `Pro Studio for ${o.name} is paid up to ${date}. Contact the platform administrator to renew it.`, data: { url: "/pro/access" }, dedupeKey: dk }));
+      if (o.id !== DEFAULT_ORG_ID) {
+        await withOrg(DEFAULT_ORG_ID, () => notify({ event: "system", severity: sev, title: stage === "end" ? `${o.name}: Pro has ended` : `${o.name}: Pro ends ${when} (${date})`,
+          body: `${o.name} (/${o.slug}/) Pro is paid up to ${date}. Open Organizations → Edit to renew it.`, data: { url: `${env.APP_BASE_URL.replace(/\/$/, "")}/admin/` }, dedupeKey: dk }));
+      }
+      const stages = stage === "15" ? [...done, "30", "15"] : [...done, stage];
+      await prismaBase.systemSetting.upsert({ where: { key }, create: { key, value: { until, stages } }, update: { value: { until, stages } } });
+      sent.push(`${o.slug}:${stage}`);
+    } catch (err) {
+      logger.error({ org: o.slug, err: (err as Error).message }, "pro expiry reminder failed");
+    }
+  }
+  return { sent };
+}

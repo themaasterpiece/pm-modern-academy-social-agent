@@ -5,7 +5,7 @@ import { NavLink, Outlet, useNavigate } from "react-router";
 import {
   LayoutDashboard, CalendarDays, Sparkles, Search, Palette, Images, BarChart3, GraduationCap,
   Workflow, Bell, ScrollText, Settings, Users, CheckSquare, OctagonX, PlayCircle, LogOut, Menu, Bot, Hand, Building2,
-  Crown, ChevronDown, Clapperboard, ListVideo, Coins, SlidersHorizontal, Lock,
+  Crown, ChevronDown, Clapperboard, ListVideo, Coins, SlidersHorizontal, Lock, ShieldCheck,
 } from "lucide-react";
 import { Facebook, Instagram } from "./BrandIcons";
 import { useAuth } from "../lib/auth";
@@ -42,6 +42,7 @@ const PRO_NAV = [
   { to: "/pro/jobs", label: "Jobs & renders", icon: ListVideo },
   { to: "/pro/providers", label: "Pro providers & costs", icon: Coins },
   { to: "/pro/settings", label: "Pro settings", icon: SlidersHorizontal },
+  { to: "/pro/access", label: "Subscription & access", icon: ShieldCheck, perm: "users:manage" },
 ] as const;
 
 const navClass = ({ isActive }: { isActive: boolean }) => `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${isActive ? "bg-white/10 font-medium text-white" : "text-slate-300 hover:bg-white/5 hover:text-white"}`;
@@ -49,7 +50,7 @@ const navClass = ({ isActive }: { isActive: boolean }) => `flex items-center gap
 /** "★ Pro Studio" group: a submenu that opens on click. Locked (but visible, with the price) on the Basic plan. */
 function ProNav({ onNavigate }: { onNavigate: () => void }) {
   const pro = useApi<any>("/api/pro/status");
-  const { me } = useAuth();
+  const { me, can } = useAuth();
   const here = typeof window !== "undefined" && /\/pro(\/|$)/.test(window.location.pathname);
   const [open, setOpen] = useState(here);
   const unlocked = pro.data?.active || me?.user.isSuperAdmin;
@@ -63,7 +64,7 @@ function ProNav({ onNavigate }: { onNavigate: () => void }) {
       </button>
       {open && (
         <div className="space-y-0.5 pb-1 pl-3" role="group" aria-label="Pro Studio">
-          {PRO_NAV.map((n) => (
+          {PRO_NAV.filter((n) => !("perm" in n) || can(n.perm)).map((n) => (
             <NavLink key={n.to} to={n.to} end={"end" in n} onClick={onNavigate} className={navClass}>
               <n.icon className="size-4 shrink-0" /><span className="flex-1">{n.label}</span>
             </NavLink>
