@@ -334,7 +334,7 @@ export async function getDesignBrief(): Promise<DesignBrief | null> {
 type PostRow = Awaited<ReturnType<typeof loadAnalysed>>[number];
 async function loadAnalysed() {
   return prisma.competitorPost.findMany({
-    where: { analyzedAt: { not: null }, OR: [{ postedAt: null }, { postedAt: { gte: new Date(Date.now() - 180 * 86400_000) } }] },
+    where: { analyzedAt: { not: null }, competitor: { active: true }, OR: [{ postedAt: null }, { postedAt: { gte: new Date(Date.now() - 180 * 86400_000) } }] },
     include: { competitor: { select: { name: true } } }, orderBy: { postedAt: "desc" }, take: 400,
   });
 }

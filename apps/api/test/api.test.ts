@@ -497,3 +497,18 @@ describe("health and dashboard", () => {
     expect(encrypt("x")).toMatch(/^v1:/);
   });
 });
+
+describe("competitors: edit and delete", () => {
+  it("edits every detail, deletes, and brings a deleted school back when added again", async () => {
+    const a = api(owner);
+    const c = (await a.post("/api/competitors", { name: "Test Rival School", website: "" })).json();
+    const p = await a.patch(`/api/competitors/${c.id}`, { name: "Test Rival School", instagramUsername: "rival_school", instagramUrl: "https://www.instagram.com/rival_school/", facebookUrl: "https://www.facebook.com/rivalschool", cbseAffiliation: "330999", strengths: ["Big campus"], distanceKm: 4 });
+    expect(p.statusCode).toBe(200);
+    expect(p.json()).toMatchObject({ instagramUsername: "rival_school", facebookUrl: "https://www.facebook.com/rivalschool", strengths: ["Big campus"], distanceKm: 4 });
+    expect((await a.del(`/api/competitors/${c.id}`)).statusCode).toBe(200);
+    expect((await a.get("/api/competitors")).json().some((x: any) => x.id === c.id)).toBe(false);
+    const again = (await a.post("/api/competitors", { name: "Test Rival School", website: "https://rival.example" })).json();
+    expect(again.id).toBe(c.id);
+    expect(again.active).toBe(true);
+  });
+});

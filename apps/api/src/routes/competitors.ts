@@ -51,6 +51,13 @@ export async function competitorRoutes(app: FastifyInstance) {
   app.get("/:id", { preHandler: requireAuth() }, async (req) => prisma.competitor.findUniqueOrThrow({ where: { id: parse(idParam, req.params).id }, include: { observations: { orderBy: { observedAt: "desc" }, take: 50 } } }));
   app.post("/", { preHandler: requireAuth("competitors:edit") }, async (req) => {
     const b = parse(body, req.body);
+    // Adding a school that was removed earlier brings it back with the new details.
+    const old = await prisma.competitor.findFirst({ where: { name: b.name, active: false } });
+    if (old) {
+      const c = await prisma.competitor.update({ where: { id: old.id }, data: { ...b, active: true, website: b.website || null, facebookUrl: b.facebookUrl || null, instagramUrl: b.instagramUrl || null } });
+      await enqueueSystem("competitor_media", { competitorId: c.id });
+      return c;
+    }
     const c = await prisma.competitor.create({ data: { ...b, website: b.website || null, facebookUrl: b.facebookUrl || null, instagramUrl: b.instagramUrl || null, instagramUsername: b.instagramUsername ?? b.instagramUrl?.match(/instagram\.com\/([^/?#]+)/)?.[1] ?? null } });
     await audit({ userId: req.user!.id, action: "competitor.created", entityType: "competitor", entityId: c.id });
     if (c.instagramUsername || c.facebookUrl || c.website) await enqueueSystem("competitor_media", { competitorId: c.id });
@@ -62,6 +69,16 @@ export async function competitorRoutes(app: FastifyInstance) {
     const c = await prisma.competitor.update({ where: { id }, data: { ...b, ...(b.website !== undefined ? { website: b.website || null } : {}), ...(b.facebookUrl !== undefined ? { facebookUrl: b.facebookUrl || null } : {}), ...(b.instagramUrl !== undefined ? { instagramUrl: b.instagramUrl || null } : {}) } });
     await audit({ userId: req.user!.id, action: "competitor.updated", entityType: "competitor", entityId: id });
     return c;
+  });
+  /** Removes a school from tracking. Kept as inactive (so weekly discovery doesn't add it back); its analysed posts are deleted. */
+  app.delete("/:id", { preHandler: requireAuth("competitors:edit") }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const c = await prisma.competitor.findUniqueOrThrow({ where: { id } });
+    await prisma.competitorPost.deleteMany({ where: { competitorId: id } });
+    await prisma.competitor.update({ where: { id }, data: { active: false } });
+    await audit({ userId: req.user!.id, action: "competitor.deleted", entityType: "competitor", entityId: id, details: { name: c.name } });
+    await buildDesignBrief().catch(() => null);
+    return { ok: true };
   });
   app.post("/:id/observations", { preHandler: requireAuth("competitors:edit") }, async (req) => {
     const { id } = parse(idParam, req.params);

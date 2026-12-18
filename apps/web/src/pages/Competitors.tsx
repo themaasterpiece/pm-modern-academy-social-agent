@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { RefreshCw, Plus, ExternalLink } from "lucide-react";
+import { RefreshCw, Plus, ExternalLink, Pencil, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import { useAction, useApi } from "../lib/hooks";
 import { useAuth } from "../lib/auth";
 import { fmtIst } from "../lib/format";
-import { PageHeader, Card, Loading, Empty, Badge, Modal, Field } from "../components/ui";
+import { PageHeader, Card, Loading, Empty, Badge, Modal, Field, lines } from "../components/ui";
 
 const NA = <span className="text-slate-400 italic">Not publicly available</span>;
 const QUALITY: Record<string, string> = { verified: "bg-emerald-100 text-emerald-800", partial: "bg-amber-100 text-amber-900", unverified: "bg-slate-100 text-slate-600" };
@@ -72,11 +72,16 @@ function CompetitorModal({ id, onClose, onSaved }: { id: string | null; onClose:
   const { can } = useAuth();
   const { busy, run } = useAction();
   const c = q.data;
+  const [editing, setEditing] = useState(false);
   return (
-    <Modal open={!!id} onClose={onClose} wide title={c?.name ?? "School"}>
-      {!c ? <Loading /> : (
+    <Modal open={!!id} onClose={() => { setEditing(false); onClose(); }} wide title={c?.name ?? "School"}>
+      {!c ? <Loading /> : editing ? <EditCompetitor c={c} onDone={(changed) => { setEditing(false); if (changed === "deleted") { onSaved(); onClose(); } else if (changed) { q.reload(); onSaved(); } }} /> : (
         <div className="space-y-4 text-sm">
+          {can("competitors:edit") && <div className="flex justify-end gap-2"><button className="btn-secondary" onClick={() => setEditing(true)}><Pencil className="size-4" /> Edit details</button></div>}
           <div className="grid gap-3 md:grid-cols-3">
+            <div><div className="label">Instagram</div>{c.instagramUsername ? <a className="text-navy-700 underline" href={`https://www.instagram.com/${c.instagramUsername}/`} target="_blank" rel="noreferrer">@{c.instagramUsername}</a> : NA}{c.followers != null && <span className="text-slate-500"> · {c.followers.toLocaleString("en-IN")} followers</span>}</div>
+            <div><div className="label">Facebook</div>{c.facebookUrl ? <a className="break-all text-navy-700 underline" href={c.facebookUrl} target="_blank" rel="noreferrer">{c.facebookUrl.replace(/^https?:\/\/(www\.)?/, "")}</a> : NA}</div>
+            <div><div className="label">Website</div>{c.website ? <a className="break-all text-navy-700 underline" href={c.website} target="_blank" rel="noreferrer">{c.website.replace(/^https?:\/\//, "")}</a> : NA}</div>
             <div><div className="label">Address</div>{c.address ?? c.locality ?? NA}</div>
             <div><div className="label">Classes offered</div>{c.classesOffered ?? NA}</div>
             <div><div className="label">Posting frequency</div>{c.postingFrequency ?? NA}</div>
@@ -89,7 +94,6 @@ function CompetitorModal({ id, onClose, onSaved }: { id: string | null; onClose:
             <ListBlock title="Strengths" items={c.strengths} /><ListBlock title="Gaps in their marketing" items={c.weaknesses} /><ListBlock title="Our opportunities" items={c.opportunities} />
           </div>
           {c.unavailable?.length > 0 && <p className="text-xs text-slate-500">Not publicly available: {c.unavailable.map((f: string) => FIELD_LABEL[f] ?? f).join(", ")}</p>}
-          <EditHandles c={c} onSaved={() => { q.reload(); onSaved(); }} />
           <TheirPosts id={c.id} />
           <div><div className="label">Sources</div><ul className="space-y-0.5">{(c.sources ?? []).map((s: any) => <li key={s.url}><a href={s.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-navy-700 underline">{s.title ?? s.url} <ExternalLink className="size-3" /></a>{s.accessedAt && <span className="text-xs text-slate-400"> · {s.accessedAt.slice(0, 10)}</span>}</li>)}{!c.sources?.length && <li>{NA}</li>}</ul></div>
           <div><div className="label">Observations</div><ul className="space-y-1">{c.observations.map((o: any) => <li key={o.id}><span className="text-slate-500">{fmtIst(o.observedAt, { day: "2-digit", month: "short", year: "numeric" })}</span> · {o.summary}</li>)}{!c.observations.length && <li className="muted">None yet</li>}</ul>
@@ -215,23 +219,63 @@ function DesignBrief() {
   );
 }
 
-function EditHandles({ c, onSaved }: { c: any; onSaved: () => void }) {
-  const [ig, setIg] = useState<string>(c.instagramUsername ?? "");
-  const [fb, setFb] = useState<string>(c.facebookUrl ?? "");
-  const { can } = useAuth();
+const LIST_FIELDS = [["facilities", "Facilities advertised"], ["contentThemes", "Content themes"], ["usps", "USPs"], ["strengths", "Strengths"], ["weaknesses", "Gaps in their marketing"], ["opportunities", "Our opportunities"]] as const;
+
+function EditCompetitor({ c, onDone }: { c: any; onDone: (changed: boolean | "deleted") => void }) {
+  const [f, setF] = useState<any>(() => ({
+    name: c.name ?? "", locality: c.locality ?? "", address: c.address ?? "", distanceKm: c.distanceKm ?? "", website: c.website ?? "", facebookUrl: c.facebookUrl ?? "",
+    instagramUsername: c.instagramUsername ?? "", cbseAffiliation: c.cbseAffiliation ?? "", affiliationVerified: !!c.affiliationVerified, classesOffered: c.classesOffered ?? "",
+    admissionCampaigns: c.admissionCampaigns ?? "", postingFrequency: c.postingFrequency ?? "", engagementNotes: c.engagementNotes ?? "", brandingStyle: c.brandingStyle ?? "",
+    dataQuality: c.dataQuality ?? "partial", ...Object.fromEntries(LIST_FIELDS.map(([k]) => [k, (c[k] ?? []).join("\n")])),
+  }));
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const { busy, run } = useAction();
-  if (!can("competitors:edit")) return null;
-  const changed = ig !== (c.instagramUsername ?? "") || fb !== (c.facebookUrl ?? "");
+  const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
+  const url = (u: string) => (!u.trim() ? "" : /^https?:\/\//i.test(u.trim()) ? u.trim() : `https://${u.trim()}`);
+  const save = () => run(async () => {
+    const handle = f.instagramUsername.trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").split(/[/?#]/)[0];
+    const handlesChanged = handle !== (c.instagramUsername ?? "") || url(f.facebookUrl) !== (c.facebookUrl ?? "");
+    await api.patch(`/api/competitors/${c.id}`, {
+      name: f.name.trim(), locality: f.locality || null, address: f.address || null, distanceKm: f.distanceKm === "" ? null : +f.distanceKm,
+      website: url(f.website), facebookUrl: url(f.facebookUrl), instagramUsername: handle || null, instagramUrl: handle ? `https://www.instagram.com/${handle}/` : "",
+      cbseAffiliation: f.cbseAffiliation || null, affiliationVerified: f.affiliationVerified, classesOffered: f.classesOffered || null, admissionCampaigns: f.admissionCampaigns || null,
+      postingFrequency: f.postingFrequency || null, engagementNotes: f.engagementNotes || null, brandingStyle: f.brandingStyle || null, dataQuality: f.dataQuality,
+      ...Object.fromEntries(LIST_FIELDS.map(([k]) => [k, lines(f[k])])),
+    });
+    if (handlesChanged && (handle || f.facebookUrl)) await api.post(`/api/competitors/${c.id}/research`);
+    onDone(true);
+  }, handlesChanged() ? "Saved. Reading their posts with the new details." : "Saved");
+  function handlesChanged() { return f.instagramUsername.replace(/^@/, "").trim() !== (c.instagramUsername ?? "") || url(f.facebookUrl) !== (c.facebookUrl ?? ""); }
   return (
-    <div className="grid items-end gap-2 md:grid-cols-[1fr_2fr_auto]">
-      <Field label="Instagram handle"><input className="input" value={ig} onChange={(e) => setIg(e.target.value)} placeholder="@handle" /></Field>
-      <Field label="Facebook page"><input className="input" value={fb} onChange={(e) => setFb(e.target.value)} placeholder="https://www.facebook.com/…" /></Field>
-      <button className="btn-secondary" disabled={busy || !changed} onClick={() => run(async () => {
-        const h = ig.replace(/^@/, "").trim();
-        await api.patch(`/api/competitors/${c.id}`, { instagramUsername: h || null, instagramUrl: h ? `https://www.instagram.com/${h}/` : "", facebookUrl: fb.trim() });
-        await api.post(`/api/competitors/${c.id}/research`);
-        onSaved();
-      }, "Saved. Reading their posts now.")}>Save</button>
+    <div className="space-y-3 text-sm">
+      <div className="grid gap-3 md:grid-cols-3">
+        <Field label="School name"><input className="input" value={f.name} onChange={set("name")} /></Field>
+        <Field label="Instagram handle"><input className="input" value={f.instagramUsername} onChange={set("instagramUsername")} placeholder="@handle" /></Field>
+        <Field label="Facebook page"><input className="input" value={f.facebookUrl} onChange={set("facebookUrl")} placeholder="https://www.facebook.com/…" /></Field>
+        <Field label="Website"><input className="input" value={f.website} onChange={set("website")} placeholder="https://" /></Field>
+        <Field label="CBSE affiliation number"><input className="input" value={f.cbseAffiliation} onChange={set("cbseAffiliation")} /></Field>
+        <Field label="Classes offered"><input className="input" value={f.classesOffered} onChange={set("classesOffered")} /></Field>
+        <Field label="Locality"><input className="input" value={f.locality} onChange={set("locality")} /></Field>
+        <Field label="Address"><input className="input" value={f.address} onChange={set("address")} /></Field>
+        <Field label="Distance (km)"><input type="number" className="input" value={f.distanceKm} onChange={set("distanceKm")} /></Field>
+        <Field label="Posting frequency"><input className="input" value={f.postingFrequency} onChange={set("postingFrequency")} /></Field>
+        <Field label="Engagement"><input className="input" value={f.engagementNotes} onChange={set("engagementNotes")} /></Field>
+        <Field label="Data quality"><select className="input" value={f.dataQuality} onChange={set("dataQuality")}><option value="verified">verified</option><option value="partial">partial</option><option value="unverified">unverified</option></select></Field>
+      </div>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={f.affiliationVerified} onChange={(e) => setF({ ...f, affiliationVerified: e.target.checked })} /> CBSE affiliation checked on CBSE SARAS</label>
+      <div className="grid gap-3 md:grid-cols-2">
+        <Field label="Admission campaigns"><textarea className="input" rows={2} value={f.admissionCampaigns} onChange={set("admissionCampaigns")} /></Field>
+        <Field label="Branding style"><textarea className="input" rows={2} value={f.brandingStyle} onChange={set("brandingStyle")} /></Field>
+        {LIST_FIELDS.map(([k, label]) => <Field key={k} label={`${label} (one per line)`}><textarea className="input" rows={3} value={f[k]} onChange={set(k)} /></Field>)}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+        {!confirmDelete ? <button className="btn-ghost text-red-700" onClick={() => setConfirmDelete(true)}><Trash2 className="size-4" /> Delete this school</button> : (
+          <div className="flex items-center gap-2 rounded bg-red-50 p-2 text-red-800"><span>Stop tracking {c.name} and remove its analysed posts?</span>
+            <button className="btn-primary bg-red-700 hover:bg-red-800" disabled={busy} onClick={() => run(async () => { await api.del(`/api/competitors/${c.id}`); onDone("deleted"); }, "School removed")}>Delete</button>
+            <button className="btn-secondary" onClick={() => setConfirmDelete(false)}>Keep</button></div>
+        )}
+        <div className="flex gap-2"><button className="btn-secondary" onClick={() => onDone(false)}>Cancel</button><button className="btn-primary" disabled={busy || f.name.trim().length < 2} onClick={save}>Save</button></div>
+      </div>
     </div>
   );
 }
