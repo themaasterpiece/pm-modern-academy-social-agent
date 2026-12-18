@@ -370,6 +370,8 @@ function ProvidersInner() {
   const [key, setKey] = useState("");
   const [cap, setCap] = useState("10");
   const [prices, setPrices] = useState<Record<string, string> | null>(null);
+  const [skey, setSkey] = useState("");
+  const [scap, setScap] = useState("2");
   useEffect(() => { if (q.data && !prices) setPrices(Object.fromEntries(Object.entries(q.data.prices).map(([k, v]) => [k, String(v)]))); }, [q.data]);
   if (q.error) return <ErrorBox error={q.error} />;
   if (!q.data) return <Loading />;
@@ -378,6 +380,10 @@ function ProvidersInner() {
     await api.post("/api/providers", { capability: "video", provider: "fal_video", label: "fal.ai (Pro Studio)", apiKey: key.trim(), isFree: false, allowPaid: true, monthlyCostLimitUsd: Number(cap) || 10, extra: { proOnly: "true" } });
     setKey(""); q.reload();
   }, "fal.ai key saved");
+  const addSarvam = () => run(async () => {
+    await api.post("/api/providers", { capability: "voice", provider: "sarvam", label: "Sarvam Bulbul (voiceovers)", apiKey: skey.trim(), model: "bulbul:v4-flash", isFree: false, allowPaid: true, monthlyCostLimitUsd: Number(scap) || 2 });
+    setSkey(""); q.reload();
+  }, "Sarvam key saved");
   const savePrices = () => run(async () => {
     await api.patch("/api/pro/settings", { prices: Object.fromEntries(Object.entries(prices ?? {}).map(([k, v]) => [k, Number(v)])) });
     q.reload();
@@ -385,7 +391,7 @@ function ProvidersInner() {
   const LABEL: Record<string, string> = { imageEach: "Picture (each)", cinematicPerSec: "Cinematic video (per second)", imageToVideoPerSec: "Animated video (per second)", avatarPerSec: "Avatar presenter (per second)" };
   return (
     <div className="space-y-4">
-      <PageHeader title="Pro providers & costs" subtitle="Pro uses fal.ai, one account that runs the best image and video models (FLUX, Kling, Wan, OmniHuman). Usage is billed by fal.ai to your own account, never silently: every job shows its estimate first and stops at your monthly limit." />
+      <PageHeader title="Pro providers & costs" subtitle="Pro uses fal.ai, one account that runs the best image and video models (FLUX.2, Kling 3, Veo 3.1, OmniHuman 1.5). Usage is billed by fal.ai to your own account, never silently: every job shows its estimate first and stops at your monthly limit." />
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title="Your fal.ai key">
           {d.configured.length ? (
@@ -421,8 +427,31 @@ function ProvidersInner() {
           <p className="mt-2 text-xs text-slate-500">Jobs: {Object.entries(d.spend.jobs).map(([k, v]) => `${v} ${k}`).join(", ") || "none"}.</p>
         </Card>
       </div>
+      <Card title="Voiceovers: Sarvam Bulbul (Indian voices)">
+        <p className="text-sm text-slate-600">The most natural Hindi, Hinglish and Indian-English voices. ₹20 per 10,000 characters with Bulbul v4 Flash, about ₹1 per Reel; ₹100 free credit at signup. Without it, Pro uses Azure Speech (free).</p>
+        {(d.voice ?? []).length ? (
+          <ul className="mt-2 space-y-2 text-sm">{d.voice.map((r: any) => (
+            <li key={r.id} className="flex items-center justify-between rounded-lg border border-slate-200 p-2.5">
+              <span><KeyRound className="mr-1 inline size-4" /> {r.label}</span>
+              <span className="text-xs text-slate-600">{r.hasKey ? "key saved" : "no key"} · {r.allowPaid ? "paid use allowed" : <span className="text-red-700">paid use not allowed</span>} · limit {r.monthlyCostLimitUsd != null ? `$${r.monthlyCostLimitUsd}/month` : "none"}</span>
+            </li>
+          ))}</ul>
+        ) : can("providers:manage") && (
+          <div className="mt-3 space-y-2 rounded-lg bg-slate-50 p-3">
+            <ol className="list-decimal pl-5 text-xs text-slate-600">
+              <li>Sign up at <a className="underline" href="https://dashboard.sarvam.ai/" target="_blank" rel="noreferrer">dashboard.sarvam.ai <ExternalLink className="inline size-3" /></a> and create an API key.</li>
+              <li>Paste it here. It is stored encrypted.</li>
+            </ol>
+            <input className="input font-mono" type="password" autoComplete="off" placeholder="Sarvam API key" value={skey} onChange={(e) => setSkey(e.target.value)} />
+            <div className="flex items-end gap-2">
+              <Field label="Monthly limit (USD)"><input className="input w-28" inputMode="decimal" value={scap} onChange={(e) => setScap(e.target.value.replace(/[^0-9.]/g, ""))} /></Field>
+              <button className="btn-primary" disabled={busy || skey.trim().length < 10} onClick={addSarvam}><Save className="size-4" /> Save key</button>
+            </div>
+          </div>
+        )}
+      </Card>
       <Card title="Prices used for estimates" actions={can("settings:edit") && <button className="btn-secondary text-xs" disabled={busy} onClick={savePrices}><Save className="size-4" /> Save prices</button>}>
-        <p className="mb-3 text-xs text-slate-500">From fal.ai's price list (FLUX dev $0.025 a picture). Video prices change often, so check fal.ai/pricing and correct them here; the real charge is on your fal.ai bill.</p>
+        <p className="mb-3 text-xs text-slate-500">Models chosen from the list in Pro settings always use their own fal.ai list price. These figures apply only to an "Other" model you typed in; the real charge is on your fal.ai bill.</p>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {prices && Object.keys(LABEL).map((k) => <Field key={k} label={LABEL[k]}><input className="input" inputMode="decimal" value={prices[k] ?? ""} onChange={(e) => setPrices({ ...prices, [k]: e.target.value.replace(/[^\d.]/g, "") })} /></Field>)}
         </div>
@@ -477,13 +506,31 @@ function SettingsInner() {
           </label>
         </Card>
         <Card title="Voice and finish">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="English voice (Azure)"><input className="input" disabled={ro} value={f.voiceEn} onChange={(e) => setF({ ...f, voiceEn: e.target.value })} /></Field>
-            <Field label="Hindi voice (Azure)"><input className="input" disabled={ro} value={f.voiceHi} onChange={(e) => setF({ ...f, voiceHi: e.target.value })} /></Field>
+          <Field label="Voiceover" hint={f.sarvamReady ? "Sarvam is set up." : "Sarvam isn't set up yet, so Azure is used. Add a Sarvam key in Pro providers & costs."}>
+            <select className="input" disabled={ro} value={f.voiceProvider} onChange={(e) => setF({ ...f, voiceProvider: e.target.value })} data-testid="pro-voice-provider">
+              <option value="auto">Best available: Sarvam Bulbul, else Azure (recommended)</option>
+              <option value="sarvam">Sarvam Bulbul: ₹20 per 10,000 characters, about ₹1 a Reel</option>
+              <option value="azure">Azure Speech: free up to 0.5 million characters a month</option>
+            </select>
+          </Field>
+          {f.voiceProvider !== "azure" && (
+            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <Field label="Sarvam model"><select className="input" disabled={ro} value={f.sarvamModel} onChange={(e) => setF({ ...f, sarvamModel: e.target.value })}>
+                <option value="bulbul:v4-flash">Bulbul v4 Flash: ₹20 / 10,000 chars (newest)</option>
+                <option value="bulbul:v3">Bulbul v3: ₹30 / 10,000 chars</option>
+              </select></Field>
+              <Field label="English voice (Sarvam)"><VoicePick ro={ro} value={f.sarvamVoiceEn} list={f.sarvamVoices?.en ?? []} onChange={(v) => setF({ ...f, sarvamVoiceEn: v })} /></Field>
+              <Field label="Hindi voice (Sarvam)"><VoicePick ro={ro} value={f.sarvamVoiceHi} list={f.sarvamVoices?.hi ?? []} onChange={(v) => setF({ ...f, sarvamVoiceHi: v })} /></Field>
+            </div>
+          )}
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <Field label="English voice (Azure, fallback)"><input className="input" disabled={ro} value={f.voiceEn} onChange={(e) => setF({ ...f, voiceEn: e.target.value })} /></Field>
+            <Field label="Hindi voice (Azure, fallback)"><input className="input" disabled={ro} value={f.voiceHi} onChange={(e) => setF({ ...f, voiceHi: e.target.value })} /></Field>
           </div>
           <div className="mt-3 space-y-2">
             <Toggle checked={f.subtitles} disabled={ro} onChange={(v) => setF({ ...f, subtitles: v })} label="Burn in subtitles (2–4 words at a time)" />
             <Toggle checked={f.watermark} disabled={ro} onChange={(v) => setF({ ...f, watermark: v })} label="School logo on Reels" />
+            <Toggle checked={f.campusPhotos} disabled={ro} onChange={(v) => setF({ ...f, campusPhotos: v })} label="Use the school's own campus photos where a scene shows the school itself (building, classrooms, labs, grounds); AI everywhere else" />
           </div>
           <Field label={`Background music level: ${Math.round(f.musicVolume * 100)}%`} hint="Music = audio in the Media Library tagged “music” (licensed tracks only). It is lowered automatically under the voice.">
             <input type="range" min={0} max={0.5} step={0.02} disabled={ro} value={f.musicVolume} onChange={(e) => setF({ ...f, musicVolume: Number(e.target.value) })} className="w-full" />
@@ -492,14 +539,46 @@ function SettingsInner() {
       </div>
       <AutoPlanCard f={f} setF={setF} ro={ro} />
       <Card title="Models (fal.ai)">
-        <div className="grid gap-3 sm:grid-cols-2">
-          {[["image", "Pictures and keyframes"], ["cinematic", "Cinematic Reel (text to video)"], ["imageToVideo", "Animated Reel (picture to video)"], ["avatar", "Avatar presenter (talking photo)"]].map(([k, label]) => (
-            <Field key={k} label={label}><input className="input font-mono text-xs" disabled={ro} value={f.models[k]} onChange={(e) => setF({ ...f, models: { ...f.models, [k]: e.target.value } })} /></Field>
+        <p className="mb-3 text-xs text-slate-500">fal.ai list prices. Video is charged per second of footage made; a Reel uses about 15 seconds of cinematic or animated footage, or 15–30 seconds of avatar.</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {([["image", "Pictures and keyframes"], ["cinematic", "Cinematic Reel (text to video)"], ["imageToVideo", "Animated Reel (picture to video)"], ["avatar", "Avatar presenter (talking photo)"]] as const).map(([k, label]) => (
+            <ModelPick key={k} label={label} ro={ro} value={f.models[k]} options={f.modelCatalog?.[k] ?? []} onChange={(v) => setF({ ...f, models: { ...f.models, [k]: v } })} />
           ))}
         </div>
       </Card>
       <MediaPicker open={pick} onClose={() => setPick(false)} onPick={(m) => { setPortrait(m.url); setF({ ...f, presenterMediaId: m.id }); }} />
     </div>
+  );
+}
+
+/** Model dropdown with each model's price (per picture, or per second and per minute of video). */
+function ModelPick({ label, value, options, onChange, ro }: { label: string; value: string; options: any[]; onChange: (v: string) => void; ro: boolean }) {
+  const known = options.find((o) => o.id === value);
+  const [other, setOther] = useState(!known && !!value);
+  const perReel = (o: any) => (o.unit === "image" ? "" : ` · about $${(o.price * 15).toFixed(2)} per 15 s of footage`);
+  return (
+    <Field label={label}>
+      <select className="input" disabled={ro} value={other ? "__other" : value} onChange={(e) => { if (e.target.value === "__other") setOther(true); else { setOther(false); onChange(e.target.value); } }}>
+        {options.map((o) => <option key={o.id} value={o.id}>{o.label} · {o.priceText}{o.recommended ? " · recommended" : ""}</option>)}
+        <option value="__other">Other fal.ai model (type its id; priced from Pro providers & costs)</option>
+      </select>
+      {other ? <input className="input mt-2 font-mono text-xs" disabled={ro} value={value} placeholder="fal-ai/…" onChange={(e) => onChange(e.target.value)} />
+        : known && <p className="mt-1 text-xs text-slate-500">{known.quality}{perReel(known)}</p>}
+    </Field>
+  );
+}
+
+/** Sarvam voice dropdown (or any other speaker id). */
+function VoicePick({ value, list, onChange, ro }: { value: string; list: [string, string][]; onChange: (v: string) => void; ro: boolean }) {
+  const known = list.some(([id]) => id === value);
+  return (
+    <>
+      <select className="input" disabled={ro} value={known ? value : "__other"} onChange={(e) => onChange(e.target.value === "__other" ? "" : e.target.value)}>
+        {list.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        <option value="__other">Other speaker id…</option>
+      </select>
+      {!known && <input className="input mt-2 font-mono text-xs" disabled={ro} value={value} placeholder="e.g. ritu_hi_social" onChange={(e) => onChange(e.target.value)} />}
+    </>
   );
 }
 

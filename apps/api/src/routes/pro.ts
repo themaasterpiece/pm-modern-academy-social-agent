@@ -18,8 +18,15 @@ import { handleFalWebhook, startProJob } from "../pro/pipeline.js";
 import { validateForMeta } from "../pro/validator.js";
 import { approvePlan, clearPlannedProPosts, monthPlan, planProMonth, planProPosts, redoPlanItem, removePlanItem } from "../pro/autoPlan.js";
 import { getSettings } from "../lib/settings.js";
+import { MODEL_CATALOG, RECOMMENDED, priceText } from "../pro/models.js";
 
 const FORMAT = z.enum(PRO_FORMATS);
+
+/** Sarvam Bulbul v4 Flash voices offered in Pro settings (any other speaker id can be typed). */
+const SARVAM_VOICES = {
+  en: [["ritu_en_reels", "Ritu, Reels style"], ["ritu_en_edtech", "Ritu, education"], ["ishita_en_social", "Ishita, social"], ["aparna_en_edtech", "Aparna, education"], ["kalpit_en_edtech", "Kalpit, education"], ["shubh_en_narration", "Shubh, narration"]],
+  hi: [["ritu_hi_reels", "Ritu, Reels style"], ["ritu_hi_edtech", "Ritu, education"], ["ishita_hi_edtech", "Ishita, education"], ["kavya_hi_conversational", "Kavya, conversational"], ["aditya_hi_conversational", "Aditya, conversational"], ["anand_hi_documentary", "Anand, documentary"]],
+};
 const PLATFORM = z.enum(["FACEBOOK", "INSTAGRAM"]);
 
 const settingsBody = z.object({
@@ -33,6 +40,11 @@ const settingsBody = z.object({
   subtitles: z.boolean().optional(),
   watermark: z.boolean().optional(),
   musicVolume: z.number().min(0).max(1).optional(),
+  voiceProvider: z.enum(["auto", "sarvam", "azure"]).optional(),
+  sarvamModel: z.enum(["bulbul:v4-flash", "bulbul:v3"]).optional(),
+  sarvamVoiceEn: z.string().max(80).optional(),
+  sarvamVoiceHi: z.string().max(80).optional(),
+  campusPhotos: z.boolean().optional(),
   autoPlan: z.object({
     enabled: z.boolean(), postsPerMonth: z.number().int().min(1).max(15), monthlyBudgetUsd: z.number().min(0).max(10000),
     gapDays: z.array(z.number().int().min(1).max(14)).min(1).max(7), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time like 17:30"),
@@ -86,14 +98,16 @@ export async function proRoutes(app: FastifyInstance) {
       ...plan,
       canUse: await userMayUsePro({ ...req.user!, isSuperAdmin: req.sessionUser?.isSuperAdmin }),
       requested: (request?.value as { at?: string } | undefined)?.at ?? null,
-      formats: PRO_FORMATS.map((f) => ({ id: f, ...FORMAT_INFO[f], estimateUsd: estimateCost(f, pro.prices) })),
+      formats: PRO_FORMATS.map((f) => ({ id: f, ...FORMAT_INFO[f], estimateUsd: estimateCost(f, pro.prices, { models: pro.models }) })),
       ready: { fal: !!key, falCapUsd: key?.monthlyCapUsd ?? null, voice: !!voice, presenter: !!pro.presenterMediaId && pro.presenterConsent },
     };
   });
 
   const withPortrait = async <T extends { presenterMediaId: string | null }>(st: T) => {
     const m = st.presenterMediaId ? await prisma.mediaAsset.findUnique({ where: { id: st.presenterMediaId } }) : null;
-    return { ...st, presenterUrl: m ? publicUrl(m) : null };
+    const sarvam = await prisma.aiProviderConfig.count({ where: { provider: "sarvam", enabled: true, encryptedApiKey: { not: null }, allowPaid: true } });
+    const modelCatalog = Object.fromEntries(Object.entries(MODEL_CATALOG).map(([slot, list]) => [slot, list.map((m) => ({ ...m, priceText: priceText(m), recommended: RECOMMENDED[slot as keyof typeof RECOMMENDED] === m.id }))]));
+    return { ...st, presenterUrl: m ? publicUrl(m) : null, modelCatalog, sarvamReady: sarvam > 0, sarvamVoices: SARVAM_VOICES };
   };
   app.get("/settings", { preHandler: [requireAuth(), requirePro()] }, async () => withPortrait(await getProSettings()));
   app.patch("/settings", { preHandler: [requireAuth("settings:edit"), requirePro()] }, async (req) => {
@@ -129,6 +143,7 @@ export async function proRoutes(app: FastifyInstance) {
       catalog: PROVIDER_CATALOG.filter((c) => FAL_PROVIDERS.includes(c.provider)),
       configured: rows.map(({ encryptedApiKey, ...r }) => ({ ...r, hasKey: !!encryptedApiKey })),
       prices: (await getProSettings()).prices,
+      voice: (await prisma.aiProviderConfig.findMany({ where: { provider: "sarvam" }, select: { id: true, label: true, enabled: true, allowPaid: true, monthlyCostLimitUsd: true, organizationId: true, encryptedApiKey: true } })).map(({ encryptedApiKey, ...r }) => ({ ...r, hasKey: !!encryptedApiKey })),
       spend: await spend(),
     };
   });
@@ -227,7 +242,8 @@ export async function proRoutes(app: FastifyInstance) {
 
   app.post("/estimate", { preHandler: requireAuth() }, async (req) => {
     const b = parse(z.object({ format: FORMAT, scenes: z.number().int().min(1).max(12).optional(), seconds: z.number().min(3).max(90).optional(), slides: z.number().int().min(1).max(10).optional() }), req.body);
-    return { usd: estimateCost(b.format, (await getProSettings()).prices, b) };
+    const ps = await getProSettings();
+    return { usd: estimateCost(b.format, ps.prices, { ...b, models: ps.models }) };
   });
 
   app.post("/jobs", { preHandler: [requireAuth("content:edit"), requireProUser()], config: { rateLimit: { max: 20, timeWindow: "10 minutes" } } }, async (req) => {

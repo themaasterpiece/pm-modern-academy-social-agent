@@ -2,6 +2,7 @@ import { prisma, prismaBase } from "../lib/db.js";
 import { currentOrgId } from "../lib/tenant.js";
 import { AppError } from "../lib/errors.js";
 import type { FastifyRequest } from "fastify";
+import { MODEL_CATALOG, OLD_DEFAULTS, RECOMMENDED, clipSeconds, findModel, type ModelSlot } from "./models.js";
 
 /** The six Pro formats. */
 export const PRO_FORMATS = ["avatar_reel", "animated_reel", "cinematic_reel", "photo_carousel_reel", "carousel", "photo_post"] as const;
@@ -17,21 +18,30 @@ export const FORMAT_INFO: Record<ProFormat, { label: string; aspect: "9:16" | "4
   photo_post: { label: "Photo post", aspect: "4:5", description: "One high-impact picture with headline." },
 };
 
-/** fal.ai model used at each step. Any fal model id can be set in Pro settings. */
-export const DEFAULT_MODELS = {
-  image: "fal-ai/flux/dev",
-  cinematic: "fal-ai/kling-video/v2.1/standard/text-to-video",
-  imageToVideo: "fal-ai/wan/v2.2-a14b/image-to-video",
-  avatar: "fal-ai/bytedance/omnihuman",
+/** fal.ai model used at each step (quality-first defaults; choices and prices in models.ts). Any fal model id can be set in Pro settings. */
+export const DEFAULT_MODELS = { ...RECOMMENDED };
+
+/** USD list prices of the default models; a model from the list always uses its own list price (models.ts). */
+export const DEFAULT_PRICES = {
+  imageEach: findModel("image", RECOMMENDED.image)!.price,
+  cinematicPerSec: findModel("cinematic", RECOMMENDED.cinematic)!.price,
+  imageToVideoPerSec: findModel("imageToVideo", RECOMMENDED.imageToVideo)!.price,
+  avatarPerSec: findModel("avatar", RECOMMENDED.avatar)!.price,
 };
 
-/** List prices in USD (fal.ai price page, Dec 2026); editable in Pro settings because fal changes them. */
-export const DEFAULT_PRICES = {
-  imageEach: 0.025, // FLUX dev per image
-  cinematicPerSec: 0.056, // Kling 2.1 standard ≈ $0.28 per 5 s clip
-  imageToVideoPerSec: 0.08, // Wan 2.2 image-to-video
-  avatarPerSec: 0.14, // OmniHuman
-};
+const PRICE_KEY: Record<ModelSlot, keyof typeof DEFAULT_PRICES> = { image: "imageEach", cinematic: "cinematicPerSec", imageToVideo: "imageToVideoPerSec", avatar: "avatarPerSec" };
+
+/** Moves settings off retired/old default models, and takes each listed model's own price (typed prices apply only to "Other" models). */
+export function normaliseModels(models: typeof DEFAULT_MODELS, prices: typeof DEFAULT_PRICES) {
+  const m = { ...models };
+  const p = { ...prices };
+  for (const slot of Object.keys(MODEL_CATALOG) as ModelSlot[]) {
+    if (!m[slot] || OLD_DEFAULTS[slot].includes(m[slot])) m[slot] = RECOMMENDED[slot];
+    const known = findModel(slot, m[slot]);
+    if (known) p[PRICE_KEY[slot]] = known.price;
+  }
+  return { models: m, prices: p };
+}
 
 export interface ProSettings {
   models: typeof DEFAULT_MODELS;
@@ -50,6 +60,13 @@ export interface ProSettings {
   allowedUserIds: string[];
   /** Automatic Pro posts: planned into the calendar every few days within a monthly budget. */
   autoPlan: AutoPlan;
+  /** Voiceover: "auto" = Sarvam Bulbul when its key is set up (best Indian voices), otherwise Azure. */
+  voiceProvider: "auto" | "sarvam" | "azure";
+  sarvamModel: string;
+  sarvamVoiceEn: string;
+  sarvamVoiceHi: string;
+  /** Use the school's own campus photos where a scene is about the school itself (building, classroom, lab, grounds). */
+  campusPhotos: boolean;
 }
 
 export interface AutoPlan {
@@ -73,6 +90,7 @@ export const DEFAULT_AUTOPLAN: AutoPlan = {
 export const DEFAULT_PRO: ProSettings = {
   models: DEFAULT_MODELS, prices: DEFAULT_PRICES, presenterMediaId: null, presenterConsent: false, presenterName: "",
   voiceEn: "en-IN-NeerjaNeural", voiceHi: "hi-IN-SwaraNeural", subtitles: true, watermark: true, musicVolume: 0.18, allowedUserIds: [], autoPlan: DEFAULT_AUTOPLAN,
+  voiceProvider: "auto", sarvamModel: "bulbul:v4-flash", sarvamVoiceEn: "ritu_en_reels", sarvamVoiceHi: "ritu_hi_reels", campusPhotos: true,
 };
 
 const key = () => `pro:${currentOrgId()}`;
@@ -80,12 +98,14 @@ const key = () => `pro:${currentOrgId()}`;
 export async function getProSettings(): Promise<ProSettings> {
   const row = await prisma.systemSetting.findUnique({ where: { key: key() } });
   const v = (row?.value as Partial<ProSettings> | undefined) ?? {};
-  return { ...DEFAULT_PRO, ...v, models: { ...DEFAULT_MODELS, ...(v.models ?? {}) }, prices: { ...DEFAULT_PRICES, ...(v.prices ?? {}) }, autoPlan: { ...DEFAULT_AUTOPLAN, ...(v.autoPlan ?? {}) } };
+  const { models, prices } = normaliseModels({ ...DEFAULT_MODELS, ...(v.models ?? {}) }, { ...DEFAULT_PRICES, ...(v.prices ?? {}) });
+  return { ...DEFAULT_PRO, ...v, models, prices, autoPlan: { ...DEFAULT_AUTOPLAN, ...(v.autoPlan ?? {}) } };
 }
 
 export async function updateProSettings(patch: Partial<ProSettings>, userId?: string): Promise<ProSettings> {
   const cur = await getProSettings();
-  const next = { ...cur, ...patch, models: { ...cur.models, ...(patch.models ?? {}) }, prices: { ...cur.prices, ...(patch.prices ?? {}) }, autoPlan: { ...cur.autoPlan, ...(patch.autoPlan ?? {}) } };
+  const norm = normaliseModels({ ...cur.models, ...(patch.models ?? {}) }, { ...cur.prices, ...(patch.prices ?? {}) });
+  const next = { ...cur, ...patch, ...norm, autoPlan: { ...cur.autoPlan, ...(patch.autoPlan ?? {}) } };
   await prisma.systemSetting.upsert({ where: { key: key() }, create: { key: key(), value: next as object, updatedBy: userId }, update: { value: next as object, updatedBy: userId } });
   return next;
 }
@@ -138,15 +158,16 @@ export function requireProUser() {
 }
 
 /** Rough cost of one job before anything is generated, shown on the Generate button. */
-export function estimateCost(format: ProFormat, prices = DEFAULT_PRICES, opts: { scenes?: number; seconds?: number; slides?: number } = {}): number {
+export function estimateCost(format: ProFormat, prices = DEFAULT_PRICES, opts: { scenes?: number; seconds?: number; slides?: number; models?: typeof DEFAULT_MODELS } = {}): number {
   const scenes = opts.scenes ?? 3;
+  const models = opts.models ?? DEFAULT_MODELS;
   const r = (n: number) => Math.round(n * 100) / 100;
   switch (format) {
     case "photo_post": return r(prices.imageEach);
     case "carousel": return r((opts.slides ?? 5) * prices.imageEach);
     case "photo_carousel_reel": return r((opts.slides ?? 6) * prices.imageEach);
-    case "cinematic_reel": return r(scenes * 5 * prices.cinematicPerSec);
-    case "animated_reel": return r(scenes * prices.imageEach + scenes * 5 * prices.imageToVideoPerSec);
+    case "cinematic_reel": return r(scenes * clipSeconds(models.cinematic) * prices.cinematicPerSec);
+    case "animated_reel": return r(scenes * prices.imageEach + scenes * clipSeconds(models.imageToVideo) * prices.imageToVideoPerSec);
     case "avatar_reel": return r((opts.seconds ?? 20) * prices.avatarPerSec);
   }
 }

@@ -19,6 +19,8 @@ import { falKey, falResult, falStatus, falSubmit, resultUrl } from "./fal.js";
 import { synthesizeVoiceover, type WordTime } from "./voice.js";
 import { assembleReel, buildAss, renderCard, type ReelPart } from "./assembler.js";
 import { validateForMeta } from "./validator.js";
+import { avatarInput, clipSeconds, imageInput, imageToVideoInput, textToVideoInput } from "./models.js";
+import { CAMPUS_MODEL, campusPhotoFor, sceneNeedsCampus, verticalCopy } from "./campus.js";
 
 /**
  * Pro pipeline, one stage per worker run so nothing blocks for long:
@@ -64,12 +66,12 @@ export async function runProStep(jobId: string): Promise<{ stage: string }> {
         }
         const s = await buildProductionSpec({ idea: job.idea, format, tone: job.tone ?? undefined, language: job.language as "en", channels: job.channels as ("FACEBOOK" | "INSTAGRAM")[] });
         const seconds = s.scenes.reduce((a, x) => a + x.duration_sec, 0);
-        await setStage(jobId, isReel(format) ? "voice" : "media", { spec: s as object, estimateUsd: estimateCost(format, pro.prices, { scenes: s.scenes.length, slides: s.scenes.length, seconds }) });
+        await setStage(jobId, isReel(format) ? "voice" : "media", { spec: s as object, estimateUsd: estimateCost(format, pro.prices, { scenes: s.scenes.length, slides: s.scenes.length, seconds, models: pro.models }) });
         return runProStep(jobId);
       }
       case "voice": {
         const s = spec(job);
-        const v = await synthesizeVoiceover(s.voiceover_script, job.language as "en", { en: pro.voiceEn, hi: pro.voiceHi });
+        const v = await synthesizeVoiceover(s.voiceover_script, job.language as "en", pro);
         let info: VoiceInfo | null = null;
         if (v.audio.length) {
           const asset = await saveMedia({ data: v.audio, mimeType: v.mimeType, origin: "AI_GENERATED", title: `Voiceover: ${s.title}`.slice(0, 200), tags: ["pro", "voice"], aiProvider: v.provider, aiPrompt: s.voiceover_script, durationSec: v.durationSec, description: "AI voiceover" });
@@ -107,22 +109,48 @@ const IMAGE_4x5 = { width: 1080, height: 1350 };
 async function createTasks(job: ProJob, pro: ProSettings) {
   const s = spec(job);
   const format = job.format as ProFormat;
-  const rows: { kind: string; sceneIndex: number; model: string; input: object }[] = [];
+  const rows: { kind: string; sceneIndex: number; model: string; input: object; state?: string; mediaId?: string }[] = [];
   const neg = s.negative_prompt;
+  const usedCampus: string[] = [];
+  /** The school's own photo for a scene about the school itself (building, classrooms, labs, grounds), if one matches. */
+  const campusFor = async (i: number) => {
+    if (!pro.campusPhotos) return null;
+    const sc = s.scenes[i];
+    const text = `${sc.visual_prompt} ${sc.narration_text} ${sc.slide_headline} ${sc.slide_subtext}`;
+    if (!sceneNeedsCampus(`${sc.narration_text} ${sc.slide_headline} ${sc.slide_subtext} ${sc.visual_prompt.split(".")[0]}`)) return null;
+    const photo = await campusPhotoFor(text, usedCampus);
+    if (photo) usedCampus.push(photo.id);
+    return photo;
+  };
+  const stills = async (size: { width: number; height: number }) => {
+    for (const [i, p] of prompts(s).entries()) {
+      const photo = await campusFor(i);
+      if (photo) rows.push({ kind: "image", sceneIndex: i, model: CAMPUS_MODEL, input: { campusPhoto: photo.id }, state: "done", mediaId: photo.id });
+      else rows.push({ kind: "image", sceneIndex: i, model: pro.models.image, input: imageInput(pro.models.image, p, size) });
+    }
+  };
   switch (format) {
     case "photo_post":
     case "carousel":
-      prompts(s).forEach((p, i) => rows.push({ kind: "image", sceneIndex: i, model: pro.models.image, input: { prompt: p, image_size: IMAGE_4x5, num_images: 1, enable_safety_checker: true, output_format: "jpeg" } }));
+      await stills(IMAGE_4x5);
       break;
     case "photo_carousel_reel":
-      prompts(s).forEach((p, i) => rows.push({ kind: "image", sceneIndex: i, model: pro.models.image, input: { prompt: p, image_size: IMAGE_9x16, num_images: 1, enable_safety_checker: true, output_format: "jpeg" } }));
+      await stills(IMAGE_9x16);
       break;
     case "cinematic_reel":
-      prompts(s).forEach((p, i) => rows.push({ kind: "video", sceneIndex: i, model: pro.models.cinematic, input: { prompt: p, negative_prompt: neg, aspect_ratio: "9:16", duration: "5" } }));
+      for (const [i, p] of prompts(s).entries()) {
+        const photo = await campusFor(i);
+        if (photo) {
+          // A real place at the school: animate the school's own photo with a slow camera move instead of inventing it.
+          const frame = await verticalCopy(photo);
+          const motion = `${s.scenes[i].motion || "slow cinematic dolly-in"}. Steady, smooth camera move over this real school photograph; keep the buildings, rooms and signs exactly as they are; add no new people and no text.`;
+          rows.push({ kind: "video", sceneIndex: i, model: pro.models.imageToVideo, input: imageToVideoInput(pro.models.imageToVideo, motion, publicUrl(frame), neg) });
+        } else rows.push({ kind: "video", sceneIndex: i, model: pro.models.cinematic, input: textToVideoInput(pro.models.cinematic, p, neg) });
+      }
       break;
     case "animated_reel":
       // Keyframes first; their image-to-video tasks are created when they finish, so motion follows the exact art.
-      prompts(s).forEach((p, i) => rows.push({ kind: "keyframe", sceneIndex: i, model: pro.models.image, input: { prompt: p, image_size: "portrait_16_9", num_images: 1, enable_safety_checker: true, output_format: "jpeg" } }));
+      prompts(s).forEach((p, i) => rows.push({ kind: "keyframe", sceneIndex: i, model: pro.models.image, input: imageInput(pro.models.image, p, IMAGE_9x16) }));
       break;
     case "avatar_reel": {
       if (!pro.presenterMediaId || !pro.presenterConsent) throw new Error("Avatar Reels need a presenter portrait with written consent: Pro settings → Presenter.");
@@ -130,18 +158,21 @@ async function createTasks(job: ProJob, pro: ProSettings) {
       const voice = job.voice as unknown as VoiceInfo | null;
       const audio = voice?.mediaId ? await prisma.mediaAsset.findUnique({ where: { id: voice.mediaId } }) : null;
       if (!portrait || !audio) throw new Error("Presenter portrait or voiceover missing");
-      rows.push({ kind: "avatar", sceneIndex: 0, model: pro.models.avatar, input: { image_url: publicUrl(portrait), audio_url: publicUrl(audio) } });
+      rows.push({ kind: "avatar", sceneIndex: 0, model: pro.models.avatar, input: avatarInput(pro.models.avatar, publicUrl(portrait), publicUrl(audio), voice?.durationSec ?? 0) });
       break;
     }
   }
-  for (const r of rows) await prisma.proTask.create({ data: { jobId: job.id, ...r } });
+  for (const r of rows) await prisma.proTask.create({ data: { jobId: job.id, ...r, ...(r.state === "done" ? { finishedAt: new Date() } : {}) } });
 }
 
 /** Estimated USD for one finished task, from Pro settings prices. */
-function taskCost(t: Pick<ProTask, "kind">, pro: ProSettings, seconds = 5): number {
+function taskCost(t: Pick<ProTask, "kind" | "model">, pro: ProSettings, seconds = 5): number {
+  if (t.model === CAMPUS_MODEL) return 0;
   if (t.kind === "image" || t.kind === "keyframe") return pro.prices.imageEach;
   if (t.kind === "avatar") return seconds * pro.prices.avatarPerSec;
-  return seconds * (t.kind === "video" ? pro.prices.cinematicPerSec : pro.prices.imageToVideoPerSec);
+  // A cinematic shot made from a campus photo runs on the picture-to-video model, so it costs that model's price.
+  const i2v = t.kind === "i2v" || t.model === pro.models.imageToVideo;
+  return seconds * (i2v ? pro.prices.imageToVideoPerSec : pro.prices.cinematicPerSec);
 }
 
 async function monthSpend(providerId: string): Promise<number> {
@@ -194,7 +225,7 @@ export async function completeTask(taskId: string, payload: unknown, error?: str
     description: "AI-generated — not a real photograph or video of the school's students, staff or events.", aiProvider: "fal", aiModel: task.model, aiPrompt: String((task.input as { prompt?: string }).prompt ?? "").slice(0, 4000),
     ...(isVideo ? { width: 1080, height: 1920 } : {}),
   });
-  const seconds = task.kind === "avatar" ? ((task.job.voice as unknown as VoiceInfo | null)?.durationSec ?? 20) : 5;
+  const seconds = task.kind === "avatar" ? ((task.job.voice as unknown as VoiceInfo | null)?.durationSec ?? 20) : clipSeconds(task.model);
   const cost = taskCost(task, pro, seconds);
   await prisma.proTask.update({ where: { id: taskId }, data: { state: "done", resultUrl: url, mediaId: asset.id, costUsd: cost, finishedAt: new Date() } });
   await prisma.proJob.update({ where: { id: task.jobId }, data: { costUsd: { increment: cost } } });
@@ -214,7 +245,7 @@ async function advanceIfDone(jobId: string) {
     for (const k of job.tasks.filter((t) => t.kind === "keyframe").sort((a, b) => a.sceneIndex - b.sceneIndex)) {
       const media = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: k.mediaId! } });
       const sc = s.scenes[k.sceneIndex];
-      await prisma.proTask.create({ data: { jobId, kind: "i2v", sceneIndex: k.sceneIndex, model: pro.models.imageToVideo, input: { prompt: `${sc.motion || "gentle camera move"}. ${s.character_style_bible}`.slice(0, 1800), image_url: publicUrl(media), negative_prompt: s.negative_prompt, aspect_ratio: "9:16" } } });
+      await prisma.proTask.create({ data: { jobId, kind: "i2v", sceneIndex: k.sceneIndex, model: pro.models.imageToVideo, input: imageToVideoInput(pro.models.imageToVideo, `${sc.motion || "gentle camera move"}. ${s.character_style_bible}`.slice(0, 1800), publicUrl(media), s.negative_prompt) as object } });
     }
     await enqueueSystem("pro_step", { jobId });
     return;
@@ -278,7 +309,8 @@ async function render(job: ProJob, pro: ProSettings) {
   const s = spec(job);
   const format = job.format as ProFormat;
   const tasks = await prisma.proTask.findMany({ where: { jobId: job.id, state: "done" }, orderBy: { sceneIndex: "asc" } });
-  const media = async (kind: string[]) => Promise.all(tasks.filter((t) => kind.includes(t.kind)).sort((a, b) => a.sceneIndex - b.sceneIndex).map(async (t) => readMedia(await prisma.mediaAsset.findUniqueOrThrow({ where: { id: t.mediaId! } }))));
+  const pick = (kind: string[]) => tasks.filter((t) => kind.includes(t.kind)).sort((a, b) => a.sceneIndex - b.sceneIndex);
+  const media = async (kind: string[]) => Promise.all(pick(kind).map(async (t) => readMedia(await prisma.mediaAsset.findUniqueOrThrow({ where: { id: t.mediaId! } }))));
   const brand = await loadBrandContext();
   const outputs: MediaAsset[] = [];
   const footer = brand.whatsapp ? `WhatsApp ${brand.whatsapp}` : brand.phone ? `Call ${brand.phone}` : undefined;
@@ -291,22 +323,26 @@ async function render(job: ProJob, pro: ProSettings) {
       const per = voice?.durationSec ? Math.max(2.5, (voice.durationSec + 0.6) / imgs.length) : 3.5;
       parts = imgs.map((d) => ({ kind: "image" as const, data: d, durationSec: per }));
     } else {
-      const clips = await media(format === "animated_reel" ? ["i2v"] : format === "avatar_reel" ? ["avatar"] : ["video"]);
-      const per = format === "avatar_reel" ? (voice?.durationSec ?? 20) : 5;
-      parts = clips.map((d) => ({ kind: "video" as const, data: d, durationSec: per }));
+      const kinds = format === "animated_reel" ? ["i2v"] : format === "avatar_reel" ? ["avatar"] : ["video"];
+      const clips = await media(kinds);
+      const models = pick(kinds).map((t) => t.model);
+      parts = clips.map((d, i) => ({ kind: "video" as const, data: d, durationSec: format === "avatar_reel" ? (voice?.durationSec ?? 20) : clipSeconds(models[i]) }));
     }
     const reel = await assembleReel({
       parts, voice: format === "avatar_reel" ? undefined : voiceAudio, voiceFromVideo: format === "avatar_reel",
       music: await musicBed(), musicVolume: pro.musicVolume, logo: pro.watermark ? brand.logo : undefined,
       subtitles: pro.subtitles && voice?.words?.length ? buildAss(voice.words, { highlight: brand.secondary }) : undefined,
     });
-    outputs.push(await saveMedia({ data: reel.data, mimeType: "video/mp4", origin: "RENDERED_CREATIVE", title: `Pro Reel: ${s.title}`.slice(0, 200), tags: ["pro", format, "final"], width: 1080, height: 1920, durationSec: reel.durationSec, description: "Pro Reel made with AI-generated footage; people shown are not real students or staff." }));
+    outputs.push(await saveMedia({ data: reel.data, mimeType: "video/mp4", origin: "RENDERED_CREATIVE", title: `Pro Reel: ${s.title}`.slice(0, 200), tags: ["pro", format, "final"], width: 1080, height: 1920, durationSec: reel.durationSec, description: tasks.some((t) => t.model === CAMPUS_MODEL || (t.input as { campusPhoto?: string })?.campusPhoto) || tasks.some((t) => t.kind === "video" && t.model === pro.models.imageToVideo)
+      ? "Pro Reel with the school's own campus photos and AI-generated footage; people in AI shots are not real students or staff."
+      : "Pro Reel made with AI-generated footage; people shown are not real students or staff." }));
   } else {
     const imgs = await media(["image"]);
+    const real = pick(["image"]).map((t) => t.model === CAMPUS_MODEL);
     for (let i = 0; i < imgs.length; i++) {
       const sc = s.scenes[i];
       const card = await renderCard({ image: imgs[i], headline: sc.slide_headline || s.hook_line, subtext: sc.slide_subtext, index: i + 1, total: imgs.length, brand: { primary: brand.primary, secondary: brand.secondary, accent: brand.accent }, logo: brand.logo, footer });
-      outputs.push(await saveMedia({ data: card, mimeType: "image/jpeg", origin: "RENDERED_CREATIVE", title: `Pro ${format === "carousel" ? `slide ${i + 1}` : "post"}: ${s.title}`.slice(0, 200), tags: ["pro", format, "final"], description: "Card made with an AI-generated picture; people shown are not real students or staff." }));
+      outputs.push(await saveMedia({ data: card, mimeType: "image/jpeg", origin: "RENDERED_CREATIVE", title: `Pro ${format === "carousel" ? `slide ${i + 1}` : "post"}: ${s.title}`.slice(0, 200), tags: ["pro", format, "final"], description: real[i] ? "Card made with the school's own photo." : "Card made with an AI-generated picture; people shown are not real students or staff." }));
     }
   }
   const post = await constructPost(job, s, outputs);
@@ -365,7 +401,7 @@ async function constructPost(job: ProJob, s: ProductionSpec, outputs: MediaAsset
 export async function startProJob(input: { format: ProFormat; idea: string; channels: string[]; tone?: string; language?: string; userId?: string }) {
   const pro = await getProSettings();
   const job = await prisma.proJob.create({
-    data: { format: input.format, idea: input.idea, channels: input.channels, tone: input.tone, language: input.language ?? "en", stage: "prompt", createdBy: input.userId, estimateUsd: estimateCost(input.format, pro.prices) },
+    data: { format: input.format, idea: input.idea, channels: input.channels, tone: input.tone, language: input.language ?? "en", stage: "prompt", createdBy: input.userId, estimateUsd: estimateCost(input.format, pro.prices, { models: pro.models }) },
   });
   await enqueueSystem("pro_step", { jobId: job.id });
   return job;

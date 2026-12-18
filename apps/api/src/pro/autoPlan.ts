@@ -130,7 +130,7 @@ export async function planProMonth(month: string, from = new Date()): Promise<{ 
       // Rotate the formats; when one would go over the month's budget, try the cheaper ones.
       const k = (n + wanted.length) % formats.length;
       const order = [...formats.slice(k), ...formats.slice(0, k)];
-      const fit = order.map((f) => ({ f, est: estimateCost(f, pro.prices) })).find((x) => usd + x.est <= ap.monthlyBudgetUsd);
+      const fit = order.map((f) => ({ f, est: estimateCost(f, pro.prices, { models: pro.models }) })).find((x) => usd + x.est <= ap.monthlyBudgetUsd);
       if (!fit) break; // the month's budget is used up
       wanted.push({ at, format: fit.f, est: fit.est });
       usd += fit.est;
@@ -148,7 +148,7 @@ export async function planProMonth(month: string, from = new Date()): Promise<{ 
     // only, so it can be approved before any paid picture or video is made.
     const spec = await buildProductionSpec({ idea: ideas[i], format: w.format, language: "en", channels: ap.channels });
     const seconds = spec.scenes.reduce((a, x) => a + x.duration_sec, 0);
-    const est = estimateCost(w.format, pro.prices, { scenes: spec.scenes.length, slides: spec.scenes.length, seconds });
+    const est = estimateCost(w.format, pro.prices, { scenes: spec.scenes.length, slides: spec.scenes.length, seconds, models: pro.models });
     const cal = await prisma.contentCalendar.upsert({ where: { organizationId_month: { organizationId: currentOrgId(), month: istMonthKey(at) } }, create: { month: istMonthKey(at) }, update: {} });
     const job = await prisma.proJob.create({ data: { format: w.format, idea: ideas[i], channels: ap.channels, language: "en", stage: "prompt", status: "proposed", createdBy: AUTO, estimateUsd: est, spec: spec as object } });
     const post = await prisma.contentPost.create({
@@ -205,7 +205,7 @@ export async function redoPlanItem(jobId: string, idea?: string) {
   const newIdea = idea?.trim() || job.idea;
   const spec = await buildProductionSpec({ idea: newIdea, format: job.format as ProFormat, language: "en", channels: job.channels as ("FACEBOOK" | "INSTAGRAM")[] });
   const seconds = spec.scenes.reduce((a, x) => a + x.duration_sec, 0);
-  const est = estimateCost(job.format as ProFormat, pro.prices, { scenes: spec.scenes.length, slides: spec.scenes.length, seconds });
+  const est = estimateCost(job.format as ProFormat, pro.prices, { scenes: spec.scenes.length, slides: spec.scenes.length, seconds, models: pro.models });
   await prisma.proJob.update({ where: { id: jobId }, data: { idea: newIdea, spec: spec as object, estimateUsd: est, status: "proposed" } });
   if (job.postId) await prisma.contentPost.update({ where: { id: job.postId }, data: { title: `★ Pro ${FORMAT_INFO[job.format as ProFormat].label}: ${spec.title || newIdea}`.slice(0, 200), brief: newIdea } });
   return prisma.proJob.findUniqueOrThrow({ where: { id: jobId } });

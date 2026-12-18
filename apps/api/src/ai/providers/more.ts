@@ -198,7 +198,7 @@ export const sarvamVoiceProvider: VoiceProvider = {
   name: "sarvam",
   async synthesize(req: VoiceRequest, ctx: ProviderContext): Promise<BinaryResult> {
     if (!ctx.apiKey) throw new ProviderError("sarvam", "API key not configured", false);
-    const model = ctx.model || "bulbul:v3";
+    const model = ctx.model || "bulbul:v4-flash";
     const speaker = (ctx.extra?.speaker as string) || undefined;
     const json = await httpJson<{ audios?: string[] }>("sarvam", "https://api.sarvam.ai/text-to-speech", {
       method: "POST",

@@ -8,13 +8,16 @@ import { DEFAULT_ORG_ID, withOrg } from "../src/lib/tenant.js";
 import { retryDelayMs } from "../src/ai/router.js";
 import { finaliseSpec, templateSpec } from "../src/pro/promptArchitect.js";
 import { buildAss, chunkWords } from "../src/pro/assembler.js";
-import { estimateWordTimes } from "../src/pro/voice.js";
+import { estimateWordTimes, joinWav, readWav, sentences } from "../src/pro/voice.js";
+import { avatarInput, clipSeconds, imageInput, imageToVideoInput, MODEL_CATALOG, priceText, RECOMMENDED, textToVideoInput } from "../src/pro/models.js";
+import { sceneNeedsCampus } from "../src/pro/campus.js";
+import { saveMedia } from "../src/lib/storage.js";
 import { verifyFalWebhook } from "../src/pro/fal.js";
 import { pollFal, proTags, runProStep } from "../src/pro/pipeline.js";
 import { planProPosts, startDueProPosts } from "../src/pro/autoPlan.js";
 import { updateSettings } from "../src/lib/settings.js";
 import { toIst } from "../src/lib/time.js";
-import { estimateCost, proStatus } from "../src/pro/config.js";
+import { estimateCost, getProSettings, normaliseModels, proStatus, updateProSettings, DEFAULT_PRICES } from "../src/pro/config.js";
 import { proExpiryReminders } from "../src/lib/orgExpiry.js";
 import { api, createUser, login, startApp, stopApp, type Session } from "./helpers.js";
 
@@ -102,9 +105,55 @@ describe("Pro building blocks", () => {
   });
 
   it("estimates job cost from the price table", () => {
-    expect(estimateCost("photo_post")).toBe(0.03);
-    expect(estimateCost("carousel", undefined, { slides: 5 })).toBe(0.13);
-    expect(estimateCost("cinematic_reel", undefined, { scenes: 3 })).toBeCloseTo(0.84, 2);
+    expect(estimateCost("photo_post")).toBe(0.05);
+    expect(estimateCost("carousel", undefined, { slides: 5 })).toBe(0.25);
+    expect(estimateCost("cinematic_reel", undefined, { scenes: 3 })).toBeCloseTo(1.68, 2);
+  });
+
+  it("uses quality-first models by default, keeps old ones selectable, and prices each from the list", () => {
+    expect(RECOMMENDED).toEqual({ image: "fal-ai/flux-2-pro", cinematic: "fal-ai/kling-video/v3/pro/text-to-video", imageToVideo: "fal-ai/kling-video/v3/pro/image-to-video", avatar: "fal-ai/bytedance/omnihuman/v1.5" });
+    // Old defaults move to the new ones (fal retired Kling 2.1); old models stay in the list.
+    const n = normaliseModels({ image: "fal-ai/flux/dev", cinematic: "fal-ai/kling-video/v2.1/standard/text-to-video", imageToVideo: "fal-ai/veo3.1/fast/image-to-video", avatar: "my/custom-avatar" }, { ...DEFAULT_PRICES, avatarPerSec: 0.33 });
+    expect(n.models).toMatchObject({ image: "fal-ai/flux-2-pro", cinematic: RECOMMENDED.cinematic, imageToVideo: "fal-ai/veo3.1/fast/image-to-video", avatar: "my/custom-avatar" });
+    expect(n.prices).toMatchObject({ imageEach: 0.05, cinematicPerSec: 0.112, imageToVideoPerSec: 0.1, avatarPerSec: 0.33 });
+    expect(MODEL_CATALOG.image.some((m) => m.id === "fal-ai/flux/dev" && m.legacy)).toBe(true);
+    expect(priceText({ price: 0.112, unit: "second" })).toBe("$0.112/s · $6.72 a minute");
+    expect(priceText({ price: 0.05, unit: "image" })).toBe("$0.05 a picture");
+    // Veo makes 6 s clips, so estimates use 6 s.
+    expect(clipSeconds("fal-ai/veo3.1")).toBe(6);
+    expect(estimateCost("cinematic_reel", { ...DEFAULT_PRICES, cinematicPerSec: 0.2 }, { scenes: 3, models: { ...RECOMMENDED, cinematic: "fal-ai/veo3.1" } })).toBeCloseTo(3.6, 2);
+  });
+
+  it("sends each model the input it expects: vertical, no generated sound, highest resolution", () => {
+    expect(textToVideoInput(RECOMMENDED.cinematic, "p", "n")).toMatchObject({ aspect_ratio: "9:16", duration: "5", generate_audio: false });
+    expect(textToVideoInput("fal-ai/veo3.1", "p", "n")).toMatchObject({ aspect_ratio: "9:16", duration: "6s", resolution: "1080p", generate_audio: false });
+    const i2v = imageToVideoInput(RECOMMENDED.imageToVideo, "p", "https://x/a.jpg", "n");
+    expect(i2v).toMatchObject({ start_image_url: "https://x/a.jpg", generate_audio: false });
+    expect(i2v).not.toHaveProperty("image_url");
+    expect(avatarInput(RECOMMENDED.avatar, "i", "a", 22)).toMatchObject({ resolution: "1080p" });
+    expect(avatarInput(RECOMMENDED.avatar, "i", "a", 34)).toMatchObject({ resolution: "720p" });
+    expect(avatarInput("veed/fabric-1.0", "i", "a", 20)).toMatchObject({ resolution: "720p" });
+    expect(imageInput("fal-ai/nano-banana-pro", "p", { width: 1080, height: 1350 })).toMatchObject({ aspect_ratio: "4:5", resolution: "2K" });
+    expect(imageInput(RECOMMENDED.image, "p", { width: 1080, height: 1920 })).toMatchObject({ image_size: { width: 1080, height: 1920 } });
+  });
+
+  it("joins Sarvam's per-sentence WAVs with exact sentence starts", () => {
+    expect(sentences("Namaste parents! Our science lab is ready. आइए देखें।")).toEqual(["Namaste parents!", "Our science lab is ready.", "आइए देखें।"]);
+    const wav = (sec: number) => {
+      const rate = 24000, data = Buffer.alloc(rate * 2 * sec), h = Buffer.alloc(44);
+      h.write("RIFF", 0); h.writeUInt32LE(36 + data.length, 4); h.write("WAVE", 8); h.write("fmt ", 12); h.writeUInt32LE(16, 16);
+      h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+      h.write("data", 36); h.writeUInt32LE(data.length, 40);
+      return Buffer.concat([h, data]);
+    };
+    const joined = readWav(joinWav([readWav(wav(1)), readWav(wav(2))], 0.5));
+    expect(joined.data.length / joined.byteRate).toBeCloseTo(3.5, 3);
+  });
+
+  it("uses a campus photo only where a scene shows the school itself", () => {
+    expect(sceneNeedsCampus("Students working in our science lab")).toBe(true);
+    expect(sceneNeedsCampus("A tour of the school building and playground")).toBe(true);
+    expect(sceneNeedsCampus("A mother helps her son pack a healthy tiffin at home")).toBe(false);
   });
 
   it("accepts only correctly signed fal.ai webhooks", async () => {
@@ -164,14 +213,14 @@ describe("Pro plan and Studio", () => {
     expect(job.tasks.length).toBeGreaterThanOrEqual(3);
     expect(job.tasks.every((t) => t.state === "submitted")).toBe(true);
     expect(submitted[0].auth).toBe("Key fal-test-key-123");
-    expect(submitted[0].model).toBe("fal-ai/flux/dev");
+    expect(submitted[0].model).toBe("fal-ai/flux-2-pro");
     expect(submitted[0].input.image_size).toEqual({ width: 1080, height: 1350 });
     expect(submitted[0].input.prompt).toMatch(/Avoid: /);
 
     expect((await pollFal()).finished).toBe(job.tasks.length);
     job = await prismaBase.proJob.findUniqueOrThrow({ where: { id: jobId }, include: { tasks: true } });
     expect(job.stage).toBe("render");
-    expect(job.costUsd).toBeCloseTo(0.025 * job.tasks.length, 5);
+    expect(job.costUsd).toBeCloseTo(0.05 * job.tasks.length, 5);
 
     await withOrg(DEFAULT_ORG_ID, () => runProStep(jobId));
     const view = (await api(owner).get(`/api/pro/jobs/${jobId}`)).json();
@@ -190,6 +239,37 @@ describe("Pro plan and Studio", () => {
     expect(ed.statusCode).toBe(200);
     const v = (await api(owner).post(`/api/pro/jobs/${jobId}/validate`)).json();
     expect(v.ok).toBe(true);
+  }, 120_000);
+
+  it("puts the school's own matching photo on a slide about the school, and AI pictures elsewhere", async () => {
+    const photo = await withOrg(DEFAULT_ORG_ID, async () => saveMedia({
+      data: await sharp({ create: { width: 1200, height: 1500, channels: 3, background: { r: 10, g: 140, b: 60 } } }).jpeg().toBuffer(),
+      mimeType: "image/jpeg", origin: "REAL_SCHOOL_PHOTO", title: "Science lab", tags: ["science lab", "lab"], width: 1200, height: 1500,
+    }));
+    await prismaBase.mediaAsset.update({ where: { id: photo.id }, data: { approvedForUse: true } });
+    const before = submitted.length;
+    const r = await api(owner).post("/api/pro/jobs", { format: "photo_post", idea: "Our science lab is ready for young scientists", channels: ["FACEBOOK"] });
+    const jobId = r.json().id;
+    await withOrg(DEFAULT_ORG_ID, () => runProStep(jobId));
+    let job = await prismaBase.proJob.findUniqueOrThrow({ where: { id: jobId }, include: { tasks: true } });
+    expect(job.tasks).toHaveLength(1);
+    expect(job.tasks[0]).toMatchObject({ model: "campus-photo", state: "done", mediaId: photo.id, costUsd: 0 });
+    expect(submitted.length).toBe(before); // nothing paid
+    expect(job.stage).toBe("render");
+    await withOrg(DEFAULT_ORG_ID, () => runProStep(jobId));
+    job = await prismaBase.proJob.findUniqueOrThrow({ where: { id: jobId }, include: { tasks: true } });
+    expect(job.status).toBe("ready");
+    const post = await prismaBase.contentPost.findUniqueOrThrow({ where: { id: job.postId! }, include: { media: { include: { media: true } } } });
+    expect(post.media[0].media.description).toMatch(/school's own photo/);
+    // Switched off: AI pictures only.
+    await withOrg(DEFAULT_ORG_ID, () => updateProSettings({ campusPhotos: false }));
+    const r2 = await api(owner).post("/api/pro/jobs", { format: "photo_post", idea: "Our science lab is ready for young scientists", channels: ["FACEBOOK"] });
+    await withOrg(DEFAULT_ORG_ID, () => runProStep(r2.json().id));
+    const t2 = await prismaBase.proTask.findMany({ where: { jobId: r2.json().id } });
+    expect(t2[0].model).toBe(RECOMMENDED.image);
+    await withOrg(DEFAULT_ORG_ID, () => updateProSettings({ campusPhotos: true }));
+    expect((await withOrg(DEFAULT_ORG_ID, () => getProSettings())).campusPhotos).toBe(true);
+    await prismaBase.mediaAsset.update({ where: { id: photo.id }, data: { approvedForUse: false } });
   }, 120_000);
 
   it("makes a photo Reel that meets Meta's Reels spec", async () => {
