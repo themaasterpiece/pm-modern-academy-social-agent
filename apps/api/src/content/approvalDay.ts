@@ -27,12 +27,15 @@ function dayRange(key: string) {
  * Posts to generate now: every draft on a day whose FIRST post is inside the generate-ahead window, so a day's
  * posts are all ready together (a 7 pm post is written along with that day's 7:30 am one).
  */
-export async function draftsDueForGeneration(aheadHours: number, take = 10) {
+export async function draftsDueForGeneration(aheadHours: number, take = 10, opts: { pro?: boolean } = {}) {
   const now = Date.now();
   const until = new Date(now + aheadHours * 3600_000);
   const soon = new Date(now + 5 * 60_000);
   const candidates = await prisma.contentPost.findMany({
-    where: { scheduledAt: { gte: soon, lte: new Date(until.getTime() + 24 * 3600_000) }, OR: [{ status: "DRAFT" }, { status: "FAILED", generationAttempts: { lt: 3 }, publishingJobs: { none: {} } }] },
+    // Pro posts (proJobId) are made by Pro Studio, never by the everyday generator.
+    where: opts.pro
+      ? { scheduledAt: { gte: soon, lte: new Date(until.getTime() + 24 * 3600_000) }, status: "DRAFT", proJobId: { not: null } }
+      : { scheduledAt: { gte: soon, lte: new Date(until.getTime() + 24 * 3600_000) }, proJobId: null, OR: [{ status: "DRAFT" }, { status: "FAILED", generationAttempts: { lt: 3 }, publishingJobs: { none: {} } }] },
     orderBy: { scheduledAt: "asc" },
   });
   if (!candidates.length) return [];

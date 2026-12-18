@@ -12,6 +12,7 @@ import { enqueueGenerate } from "./queues.js";
 import { draftsDueForGeneration, sweepApprovals } from "../content/approvalDay.js";
 import { expiryReminders, liveOrgWhere, proExpiryReminders } from "../lib/orgExpiry.js";
 import { pollFal, runProStep } from "../pro/pipeline.js";
+import { planProPosts, startDueProPosts } from "../pro/autoPlan.js";
 
 /** Default automation rules (cron in Asia/Kolkata). Admin can enable/disable and change schedules. */
 export const DEFAULT_RULES = [
@@ -49,8 +50,8 @@ export async function generateAhead(): Promise<number> {
 }
 
 export const TASKS: Record<string, (data?: Record<string, unknown>) => Promise<unknown>> = {
-  plan_calendar: () => planAhead(),
-  generate_ahead: () => generateAhead(),
+  plan_calendar: async () => ({ ...(await planAhead()), pro: await planProPosts() }),
+  generate_ahead: async () => ({ posts: await generateAhead(), pro: await startDueProPosts() }),
   token_check: () => checkTokenHealth(),
   analytics_ingest: async () => ({ posts: await ingestPostInsights(), accounts: await ingestAccountInsights() }),
   monthly_rollup: (d) => monthlyRollup(d?.month as string | undefined),

@@ -16,6 +16,8 @@ import { env } from "../config/env.js";
 import { falKey, verifyFalWebhook } from "../pro/fal.js";
 import { handleFalWebhook, startProJob } from "../pro/pipeline.js";
 import { validateForMeta } from "../pro/validator.js";
+import { approvePlan, clearPlannedProPosts, monthPlan, planProMonth, planProPosts, redoPlanItem, removePlanItem } from "../pro/autoPlan.js";
+import { getSettings } from "../lib/settings.js";
 
 const FORMAT = z.enum(PRO_FORMATS);
 const PLATFORM = z.enum(["FACEBOOK", "INSTAGRAM"]);
@@ -31,6 +33,11 @@ const settingsBody = z.object({
   subtitles: z.boolean().optional(),
   watermark: z.boolean().optional(),
   musicVolume: z.number().min(0).max(1).optional(),
+  autoPlan: z.object({
+    enabled: z.boolean(), postsPerMonth: z.number().int().min(1).max(15), monthlyBudgetUsd: z.number().min(0).max(10000),
+    gapDays: z.array(z.number().int().min(1).max(14)).min(1).max(7), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time like 17:30"),
+    channels: z.array(PLATFORM).min(1), formats: z.array(FORMAT).min(1),
+  }).partial().optional(),
 });
 
 const FAL_PROVIDERS = ["fal_image", "fal_video", "fal"];
@@ -96,7 +103,21 @@ export async function proRoutes(app: FastifyInstance) {
       const m = await prisma.mediaAsset.findUnique({ where: { id: b.presenterMediaId } });
       if (!m || m.kind !== "image") throw badRequest("Choose a portrait photo from the Media Library");
     }
+    if (b.autoPlan?.time) {
+      const [h, m] = b.autoPlan.time.split(":").map(Number);
+      const hours = (await getSettings()).postingHours;
+      if (h * 60 + m < hours.start * 60 || h * 60 + m > hours.end * 60) throw badRequest(`Choose a time inside posting hours (${hours.start}:00 to ${hours.end}:00)`);
+    }
+    const before = await getProSettings();
     const next = await updateProSettings(b as never, req.user!.id);
+    if (b.autoPlan) {
+      // Switching off removes the planned (not yet made) Pro posts; switching on or changing the plan fills the calendar.
+      if (!next.autoPlan.enabled && before.autoPlan.enabled) await clearPlannedProPosts();
+      else if (next.autoPlan.enabled) {
+        if (JSON.stringify(before.autoPlan) !== JSON.stringify(next.autoPlan) && before.autoPlan.enabled) await clearPlannedProPosts();
+        await planProPosts();
+      }
+    }
     await audit({ userId: req.user!.id, action: "pro.settings_updated", entityType: "setting", entityId: "pro", details: Object.keys(b) });
     return withPortrait(next);
   });
@@ -146,6 +167,62 @@ export async function proRoutes(app: FastifyInstance) {
     await withOrg(DEFAULT_ORG_ID, () => notify({ event: "system", severity: "info", title: `Pro requested: ${org.name}`, body: `${who} asked to subscribe ${org.name} to Pro.${b.note ? ` Note: ${b.note}` : ""} Switch it on in Organizations → Edit → Pro plan.`, data: { url: `${env.APP_BASE_URL.replace(/\/$/, "")}/admin/` }, dedupeKey: `prorequest:${org.id}:${at.slice(0, 10)}` }));
     await audit({ userId: req.user!.id, action: "pro.requested", entityType: "organization", entityId: org.id, details: { note: b.note } });
     return { requested: at };
+  });
+
+  /** Upcoming automatic Pro posts (calendar), with this month's budget use. */
+  app.get("/auto", { preHandler: requireAuth() }, async () => {
+    const pro = await getProSettings();
+    const jobs = await prisma.proJob.findMany({ where: { createdBy: "auto", status: { not: "cancelled" } }, orderBy: { createdAt: "desc" }, take: 40 });
+    const posts = await prisma.contentPost.findMany({ where: { id: { in: jobs.map((j) => j.postId).filter((x): x is string => !!x) } }, select: { id: true, scheduledAt: true, status: true, title: true } });
+    const monthStart = istNow().startOf("month").toJSDate();
+    const monthEnd = istNow().endOf("month").toJSDate();
+    const rows = jobs.map((j) => ({ id: j.id, format: j.format, idea: j.idea, status: j.status, stage: j.stage, estimateUsd: j.estimateUsd, costUsd: j.costUsd, post: posts.find((p) => p.id === j.postId) ?? null }))
+      .filter((r) => r.post).sort((a, b) => +new Date(a.post!.scheduledAt!) - +new Date(b.post!.scheduledAt!));
+    const thisMonth = rows.filter((r) => r.post!.scheduledAt! >= monthStart && r.post!.scheduledAt! <= monthEnd && r.post!.status !== "CANCELLED");
+    return { autoPlan: pro.autoPlan, items: rows, month: { count: thisMonth.length, usd: Math.round(thisMonth.reduce((a, r) => a + Math.max(r.estimateUsd, r.costUsd), 0) * 100) / 100 } };
+  });
+  app.post("/auto/plan", { preHandler: [requireAuth("settings:edit"), requirePro()] }, async () => planProPosts());
+
+  // ── Monthly Pro plan: expected output first, approve, then automatic generation and posting ──
+  const MONTH = z.string().regex(/^\d{4}-\d{2}$/);
+  app.get("/plan", { preHandler: requireAuth() }, async (req) => {
+    const { month } = parse(z.object({ month: MONTH.optional() }), req.query);
+    const m = month ?? istNow().toFormat("yyyy-MM");
+    const p = await monthPlan(m);
+    const pro = await getProSettings();
+    return {
+      month: m, usd: Math.round(p.usd * 100) / 100, proposed: p.proposed, approved: p.approved, budgetUsd: pro.autoPlan.monthlyBudgetUsd, enabled: pro.autoPlan.enabled,
+      items: p.items.map(({ post, job }) => {
+        const spec = job!.spec as Record<string, any> | null;
+        return {
+          jobId: job!.id, postId: post.id, at: post.scheduledAt, postStatus: post.status, status: job!.status, stage: job!.stage, error: job!.error,
+          format: job!.format, idea: job!.idea, channels: job!.channels, estimateUsd: job!.estimateUsd, costUsd: job!.costUsd,
+          expected: spec && {
+            title: spec.title, hook: spec.hook_line, instagramCaption: spec.instagram_caption, facebookCaption: spec.facebook_caption,
+            hashtags: [...(spec.instagram_hashtags ?? [])], firstComment: spec.first_comment, voiceover: spec.voiceover_script, style: spec.character_style_bible,
+            scenes: (spec.scenes ?? []).map((sc: Record<string, any>) => ({ headline: sc.slide_headline, subtext: sc.slide_subtext, narration: sc.narration_text, seconds: sc.duration_sec, camera: sc.camera, lighting: sc.lighting, motion: sc.motion, picture: String(sc.visual_prompt ?? "").split(" Camera:")[0] })),
+          },
+        };
+      }),
+    };
+  });
+  app.post("/plan/propose", { preHandler: [requireAuth("settings:edit"), requirePro()] }, async (req) => {
+    const { month } = parse(z.object({ month: MONTH }), req.body);
+    if (!(await getProSettings()).autoPlan.enabled) throw badRequest("Switch on automatic Pro posts in Pro settings first");
+    return planProMonth(month);
+  });
+  app.post("/plan/approve", { preHandler: [requireAuth("content:approve"), requirePro()] }, async (req) => {
+    const b = parse(z.object({ month: MONTH, jobIds: z.array(z.string()).optional() }), req.body);
+    if (!(await falKey())) throw badRequest("Add your fal.ai key first (Pro providers & costs), so the approved posts can be made.");
+    return approvePlan(b.month, b.jobIds ?? null, req.user!.id);
+  });
+  app.post("/plan/items/:id/redo", { preHandler: [requireAuth("content:edit"), requirePro()] }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ idea: z.string().trim().min(5).max(500).optional() }), req.body);
+    try { return await redoPlanItem(id, b.idea); } catch (e) { throw badRequest((e as Error).message); }
+  });
+  app.delete("/plan/items/:id", { preHandler: requireAuth("content:edit") }, async (req) => {
+    try { await removePlanItem(parse(idParam, req.params).id); return { ok: true }; } catch (e) { throw badRequest((e as Error).message); }
   });
 
   app.post("/estimate", { preHandler: requireAuth() }, async (req) => {

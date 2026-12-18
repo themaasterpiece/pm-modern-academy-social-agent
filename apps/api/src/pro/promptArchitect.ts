@@ -63,7 +63,7 @@ export interface ArchitectInput {
   channels: ("FACEBOOK" | "INSTAGRAM")[];
 }
 
-async function brandBlock() {
+export async function brandBlock() {
   const [brand, school, facts] = await Promise.all([
     prisma.brandKit.findFirst(), prisma.schoolProfile.findFirst(), prisma.approvedFact.findMany({ where: { active: true }, take: 30 }),
   ]);

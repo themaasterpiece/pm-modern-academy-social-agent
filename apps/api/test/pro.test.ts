@@ -11,6 +11,9 @@ import { buildAss, chunkWords } from "../src/pro/assembler.js";
 import { estimateWordTimes } from "../src/pro/voice.js";
 import { verifyFalWebhook } from "../src/pro/fal.js";
 import { pollFal, proTags, runProStep } from "../src/pro/pipeline.js";
+import { planProPosts, startDueProPosts } from "../src/pro/autoPlan.js";
+import { updateSettings } from "../src/lib/settings.js";
+import { toIst } from "../src/lib/time.js";
 import { estimateCost, proStatus } from "../src/pro/config.js";
 import { proExpiryReminders } from "../src/lib/orgExpiry.js";
 import { api, createUser, login, startApp, stopApp, type Session } from "./helpers.js";
@@ -232,6 +235,68 @@ describe("Pro plan and Studio", () => {
     expect(re.statusCode).toBe(200);
     expect(re.json()).toMatchObject({ status: "running", stage: "prompt" });
   });
+
+  it("proposes a monthly Pro plan with the expected output; nothing is made until it is approved, then it is made and posted automatically", async () => {
+    await withOrg(DEFAULT_ORG_ID, () => updateSettings({ postingHours: { start: 7, end: 21 } }));
+    expect((await api(owner).patch("/api/pro/settings", { autoPlan: { time: "23:30" } })).statusCode).toBe(400);
+    await withOrg(DEFAULT_ORG_ID, () => updateSettings({ postingHours: { start: 0, end: 24 } }));
+    const save = await api(owner).patch("/api/pro/settings", { autoPlan: { enabled: true, postsPerMonth: 6, monthlyBudgetUsd: 0.5, gapDays: [3, 4], time: "17:30", channels: ["FACEBOOK", "INSTAGRAM"], formats: ["carousel", "photo_post", "cinematic_reel"] } });
+    expect(save.statusCode).toBe(200);
+    const month = toIst(new Date()).toFormat("yyyy-MM");
+    const nextMonth = toIst(new Date()).plus({ months: 1 }).toFormat("yyyy-MM");
+    const ap = api(owner);
+    await ap.post("/api/pro/plan/propose", { month: nextMonth });
+    const plan = (await ap.get(`/api/pro/plan?month=${nextMonth}`)).json();
+    const items = plan.items as any[];
+    expect(items.length).toBeGreaterThanOrEqual(4);
+    expect(items.length).toBeLessThanOrEqual(6);
+    expect(plan.usd).toBeLessThanOrEqual(0.5);
+    expect(items.every((i) => i.status === "proposed" && i.format !== "cinematic_reel")).toBe(true);
+    // Expected output: hook, scenes with pictures, captions, hashtags; 3–4 days apart at 5:30 PM.
+    expect(items[0].expected.hook.length).toBeGreaterThan(5);
+    expect(items[0].expected.scenes.length).toBeGreaterThanOrEqual(1);
+    expect(items[0].expected.instagramCaption.length).toBeGreaterThan(10);
+    const days = items.map((i) => toIst(new Date(i.at)));
+    for (let k = 1; k < days.length; k++) expect([3, 4]).toContain(Math.round(days[k].startOf("day").diff(days[k - 1].startOf("day"), "days").days));
+    expect(days.every((d) => d.toFormat("HH:mm") === "17:30")).toBe(true);
+    // Proposing again adds nothing. No fal.ai request was made for a proposal.
+    const sentBefore = submitted.length;
+    expect((await ap.post("/api/pro/plan/propose", { month: nextMonth })).json().planned).toBe(0);
+    expect(await prismaBase.calendarSlot.count({ where: { postId: items[0].postId } })).toBe(1);
+
+    // Changing an idea rewrites the expected output; removing frees the day.
+    const redo = await ap.post(`/api/pro/plan/items/${items[1].jobId}/redo`, { idea: "Our annual science fair: young scientists at work" });
+    expect(redo.json().idea).toMatch(/science fair/);
+    expect((await ap.del(`/api/pro/plan/items/${items[2].jobId}`)).statusCode).toBe(200);
+
+    // An unapproved item that comes due is skipped, never paid for.
+    await prismaBase.contentPost.update({ where: { id: items[0].postId }, data: { scheduledAt: new Date(Date.now() + 6 * 3600_000) } });
+    expect((await withOrg(DEFAULT_ORG_ID, () => startDueProPosts())).skipped).toBeGreaterThanOrEqual(1);
+    expect((await prismaBase.contentPost.findUniqueOrThrow({ where: { id: items[0].postId } })).status).toBe("CANCELLED");
+    expect(submitted.length).toBe(sentBefore);
+
+    // Approve the plan (approval operating mode stays on): due items are made from the approved spec and scheduled automatically.
+    const ok = await ap.post("/api/pro/plan/approve", { month: nextMonth });
+    expect(ok.json().approved).toBe(items.length - 2);
+    const target = items[1];
+    await prismaBase.contentPost.update({ where: { id: target.postId }, data: { scheduledAt: new Date(Date.now() + 5 * 3600_000) } });
+    expect((await withOrg(DEFAULT_ORG_ID, () => startDueProPosts())).started).toBe(1);
+    await withOrg(DEFAULT_ORG_ID, () => runProStep(target.jobId));
+    await pollFal();
+    await withOrg(DEFAULT_ORG_ID, () => runProStep(target.jobId));
+    const made = await prismaBase.contentPost.findUniqueOrThrow({ where: { id: target.postId } });
+    expect(made.status).toBe("SCHEDULED");
+    expect(made.autonomous).toBe(true);
+    expect(made.brief).toMatch(/science fair/);
+    expect(await prismaBase.publishingJob.count({ where: { postId: target.postId } })).toBe(2);
+    expect(submitted.length).toBeGreaterThan(sentBefore);
+
+    // Switching it off removes what is not made yet.
+    await ap.patch("/api/pro/settings", { autoPlan: { enabled: false } });
+    expect(await prismaBase.proJob.count({ where: { createdBy: "auto", status: { in: ["proposed", "approved"] } } })).toBe(0);
+    expect((await prismaBase.contentPost.findUniqueOrThrow({ where: { id: target.postId } })).status).toBe("SCHEDULED");
+    void month;
+  }, 120_000);
 
   it("follows the licence: Pro needs an end date, stays within the paid period, and switches off when it ends", async () => {
     const created = await api(owner).post("/api/admin/orgs", { name: "Pro Licence School", expiresAt: "2099-03-31" });

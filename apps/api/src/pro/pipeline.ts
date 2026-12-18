@@ -11,6 +11,8 @@ import { enqueueSystem } from "../jobs/queues.js";
 import { loadBrandContext } from "../creative/compose.js";
 import { checkPost } from "../content/safety.js";
 import { snapshotVersion } from "../content/versions.js";
+import { notifyDayIfReady } from "../content/approvalDay.js";
+import { schedulePublishing } from "../scheduler/schedule.js";
 import { buildProductionSpec, type ProductionSpec } from "./promptArchitect.js";
 import { estimateCost, getProSettings, isReel, proStatus, type ProFormat, type ProSettings } from "./config.js";
 import { falKey, falResult, falStatus, falSubmit, resultUrl } from "./fal.js";
@@ -32,6 +34,8 @@ async function setStage(jobId: string, stage: Stage, data: Record<string, unknow
 
 export async function failJob(jobId: string, message: string) {
   const job = await prisma.proJob.update({ where: { id: jobId }, data: { stage: "failed", status: "failed", error: message.slice(0, 1000) } });
+  // A planned calendar post that could not be made is skipped (never left as a draft holding up the day's approvals).
+  if (job.postId) await prisma.contentPost.updateMany({ where: { id: job.postId, status: { in: ["DRAFT", "GENERATING"] } }, data: { status: "CANCELLED", safetyNotes: { error: `Pro: ${message}`.slice(0, 1000) } } });
   await notify({ event: "ai_failure", severity: "warning", title: `Pro Studio: "${job.idea.slice(0, 60)}" failed`, body: message, data: { url: `/pro/jobs?job=${jobId}` }, dedupeKey: `profail:${jobId}` });
 }
 
@@ -53,6 +57,11 @@ export async function runProStep(jobId: string): Promise<{ stage: string }> {
   try {
     switch (job.stage as Stage) {
       case "prompt": {
+        // A monthly-plan item was approved with its expected output: make exactly that.
+        if (job.spec && job.createdBy === "auto") {
+          await setStage(jobId, isReel(format) ? "voice" : "media");
+          return runProStep(jobId);
+        }
         const s = await buildProductionSpec({ idea: job.idea, format, tone: job.tone ?? undefined, language: job.language as "en", channels: job.channels as ("FACEBOOK" | "INSTAGRAM")[] });
         const seconds = s.scenes.reduce((a, x) => a + x.duration_sec, 0);
         await setStage(jobId, isReel(format) ? "voice" : "media", { spec: s as object, estimateUsd: estimateCost(format, pro.prices, { scenes: s.scenes.length, slides: s.scenes.length, seconds }) });
@@ -302,6 +311,7 @@ async function render(job: ProJob, pro: ProSettings) {
   }
   const post = await constructPost(job, s, outputs);
   await setStage(job.id, "ready", { status: "ready", outputs: outputs.map((o) => ({ mediaId: o.id, kind: o.kind })) as object, postId: post.id });
+  if (post.status === "APPROVED" || post.status === "SCHEDULED") return; // autonomous: no approval alert needed
   await notify({ event: "approval_needed", title: `Pro post ready: ${s.title}`, body: `${post.status === "PENDING_APPROVAL" ? "Waiting for your approval." : "Approved."} Cost about $${job.costUsd.toFixed(2)}.`, data: { postId: post.id, url: `/m?post=${post.id}`, image: outputs[0]?.kind === "image" ? publicUrl(outputs[0]) : undefined }, dedupeKey: `proready:${job.id}` });
 }
 
@@ -318,23 +328,34 @@ const FORMAT_MAP: Record<ProFormat, "REEL" | "CAROUSEL" | "IMAGE"> = { avatar_re
 /** Turns the finished media into a normal post (so Approval Queue, Calendar and publishing all work as usual). */
 async function constructPost(job: ProJob, s: ProductionSpec, outputs: MediaAsset[]) {
   const settings = await getSettings();
-  const post = await prisma.contentPost.create({
-    data: {
-      title: s.title.slice(0, 200), category: "BRAND", format: FORMAT_MAP[job.format as ProFormat], platforms: job.channels as ("FACEBOOK" | "INSTAGRAM")[],
-      status: "DRAFT", language: job.language, brief: job.idea, hook: s.hook_line, captionFacebook: s.facebook_caption, captionInstagram: s.instagram_caption,
+  const target = job.postId ? await prisma.contentPost.findUnique({ where: { id: job.postId } }) : null;
+  const fields = {
+      title: s.title.slice(0, 200), category: "BRAND" as const, format: FORMAT_MAP[job.format as ProFormat], platforms: job.channels as ("FACEBOOK" | "INSTAGRAM")[],
+      status: "DRAFT" as const, language: job.language, brief: job.idea, hook: s.hook_line, captionFacebook: s.facebook_caption, captionInstagram: s.instagram_caption,
       hashtags: proTags(s), overlayHeadline: s.scenes[0]?.slide_headline || null, overlaySubtext: s.scenes[0]?.slide_subtext || null,
-      firstComment: s.first_comment || null, altText: s.alt_text || null, proJobId: job.id, createdBy: job.createdBy ? "user" : "ai",
-      aiMeta: { pro: true, format: job.format, costUsd: job.costUsd, scenes: s.scenes.map((x) => ({ prompt: x.visual_prompt, narration: x.narration_text })) },
-    },
-  });
+      firstComment: s.first_comment || null, altText: s.alt_text || null, proJobId: job.id, createdBy: job.createdBy && job.createdBy !== "auto" ? "user" : "ai",
+      aiMeta: { pro: true, auto: job.createdBy === "auto", format: job.format, costUsd: job.costUsd, scenes: s.scenes.map((x) => ({ prompt: x.visual_prompt, narration: x.narration_text })) },
+  };
+  // A planned (calendar) Pro post is filled in place, keeping its date; a Studio job makes a new post.
+  const post = target
+    ? await prisma.contentPost.update({ where: { id: target.id }, data: { ...fields, status: "DRAFT", version: { increment: 1 } } })
+    : await prisma.contentPost.create({ data: fields });
+  if (target) await prisma.postMedia.deleteMany({ where: { postId: post.id } });
   for (const [i, m] of outputs.entries()) await prisma.postMedia.create({ data: { postId: post.id, mediaId: m.id, position: i, role: "final" } });
   const v = await validateForMeta(post.id);
   const safety = await checkPost(post, outputs, { llm: false });
-  const updated = await prisma.contentPost.update({
+  // Same rule as everyday posts: approval mode (or any flag, or no date) → Approval Queue; autonomous → approved and scheduled.
+  const safetyStatus = v.ok ? safety.status : "flagged";
+  // An approved monthly-plan item was already approved with its expected output, so it goes out automatically
+  // (unless a check flags it); other Pro posts follow the operating mode.
+  const planApproved = job.createdBy === "auto";
+  const autonomous = (planApproved || settings.operatingMode !== "approval") && safetyStatus === "passed" && !!post.scheduledAt && post.scheduledAt > new Date();
+  let updated = await prisma.contentPost.update({
     where: { id: post.id },
-    data: { safetyStatus: v.ok ? safety.status : "flagged", safetyNotes: { ...safety, metaSpec: v } as object, status: "PENDING_APPROVAL" },
+    data: { safetyStatus, safetyNotes: { ...safety, metaSpec: v } as object, status: autonomous ? "APPROVED" : "PENDING_APPROVAL", autonomous },
   });
-  void settings;
+  if (autonomous) updated = await schedulePublishing(post.id);
+  else if (post.scheduledAt) await notifyDayIfReady(post.id).catch(() => false);
   await snapshotVersion(post.id, "ai", "pro studio");
   await audit({ actor: "ai", action: "pro.post_constructed", entityType: "post", entityId: post.id, details: { jobId: job.id, format: job.format, costUsd: job.costUsd } });
   return updated;

@@ -457,7 +457,7 @@ function SettingsInner() {
   useEffect(() => { if (q.data && !f) { setF(q.data); setPortrait(q.data.presenterUrl); } }, [q.data]);
   if (q.error) return <ErrorBox error={q.error} />;
   if (!f) return <Loading />;
-  const save = () => run(async () => { const r = await api.patch("/api/pro/settings", f); setF(r); q.reload(); }, "Pro settings saved");
+  const save = () => run(async () => { const { presenterUrl: _u, ...body } = f; const r = await api.patch("/api/pro/settings", body); setF(r); q.reload(); window.dispatchEvent(new Event("pmma:pro-auto")); }, "Pro settings saved");
   const ro = !can("settings:edit");
   return (
     <div className="space-y-4">
@@ -490,6 +490,7 @@ function SettingsInner() {
           </Field>
         </Card>
       </div>
+      <AutoPlanCard f={f} setF={setF} ro={ro} />
       <Card title="Models (fal.ai)">
         <div className="grid gap-3 sm:grid-cols-2">
           {[["image", "Pictures and keyframes"], ["cinematic", "Cinematic Reel (text to video)"], ["imageToVideo", "Animated Reel (picture to video)"], ["avatar", "Avatar presenter (talking photo)"]].map(([k, label]) => (
@@ -544,6 +545,139 @@ export function ProAccess() {
         </table>
         <p className="mt-2 text-xs text-slate-500">Allowed editors can create Pro jobs (which spend fal.ai credit). Publishing still needs the usual approval rights.</p>
       </Card>
+    </div>
+  );
+}
+
+const FORMAT_LABEL: Record<string, string> = { avatar_reel: "Avatar Reel", animated_reel: "Animated Reel", cinematic_reel: "Cinematic Reel", photo_carousel_reel: "Photo Reel", carousel: "Carousel", photo_post: "Photo post" };
+
+/** Automatic Pro posts: how many a month, budget, gap, time, channels and formats; plus what is planned. */
+function AutoPlanCard({ f, setF, ro }: { f: any; setF: (v: any) => void; ro: boolean }) {
+  const q = useApi<any>("/api/pro/auto");
+  useEffect(() => { const h = () => q.reload(); window.addEventListener("pmma:pro-auto", h); return () => window.removeEventListener("pmma:pro-auto", h); }, []);
+  const ap = f.autoPlan;
+  const set = (patch: any) => setF({ ...f, autoPlan: { ...ap, ...patch } });
+  return (
+    <Card title="Automatic Pro posts" actions={<span className="text-xs text-slate-500">Saved with the Save button above</span>}>
+      <Toggle checked={ap.enabled} disabled={ro} onChange={(v) => set({ enabled: v })} label={<span>Plan Pro posts into the Content Calendar every month <span className="text-xs text-slate-500">(you approve each month's plan with its expected output first; approved posts are then made and posted automatically)</span></span>} />
+      <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Field label="Posts per month"><input className="input" type="number" min={1} max={15} disabled={ro} value={ap.postsPerMonth} onChange={(e) => set({ postsPerMonth: Number(e.target.value) })} /></Field>
+        <Field label="Monthly budget (USD)" hint="Posts that would go over it are not planned, or are skipped."><input className="input" inputMode="decimal" disabled={ro} value={ap.monthlyBudgetUsd} onChange={(e) => set({ monthlyBudgetUsd: Number(e.target.value.replace(/[^\d.]/g, "")) || 0 })} /></Field>
+        <Field label="Days between posts" hint="e.g. 3,4 alternates 3 and 4 days."><input className="input" disabled={ro} defaultValue={ap.gapDays.join(",")} onBlur={(e) => set({ gapDays: e.target.value.split(/[,\s]+/).map(Number).filter((n) => n >= 1 && n <= 14) })} /></Field>
+        <Field label="Time (IST)"><input className="input" type="time" disabled={ro} value={ap.time} onChange={(e) => set({ time: e.target.value })} /></Field>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-4 text-sm">
+        {["FACEBOOK", "INSTAGRAM"].map((c) => <label key={c} className="flex items-center gap-1.5"><input type="checkbox" disabled={ro} checked={ap.channels.includes(c)} onChange={(e) => set({ channels: e.target.checked ? [...ap.channels, c] : ap.channels.filter((x: string) => x !== c) })} /> {c === "FACEBOOK" ? "Facebook" : "Instagram"}</label>)}
+        <span className="text-slate-300">|</span>
+        {Object.keys(FORMAT_LABEL).map((k) => <label key={k} className="flex items-center gap-1.5"><input type="checkbox" disabled={ro} checked={ap.formats.includes(k)} onChange={(e) => set({ formats: e.target.checked ? [...ap.formats, k] : ap.formats.filter((x: string) => x !== k) })} /> {FORMAT_LABEL[k]}</label>)}
+      </div>
+      {ap.formats.includes("avatar_reel") && !(f.presenterMediaId && f.presenterConsent) && <p className="mt-1 text-xs text-amber-700">Avatar Reels are left out until a presenter photo with consent is set.</p>}
+      <div className="mt-4">
+        <div className="mb-1 flex items-center text-sm font-medium">Planned and recent {q.data && <span className="ml-1 font-normal text-slate-500">· this month {q.data.month.count} post(s), about {fmtUsd(q.data.month.usd)}</span>}<Link className="btn-secondary ml-auto px-2 py-1 text-xs" to="/pro/plan">Open the monthly plan to approve</Link></div>
+        {!q.data ? <Loading /> : !q.data.items.length ? <p className="text-sm text-slate-500">Nothing planned yet. Switch it on and save.</p> : (
+          <table className="table"><thead><tr><th>When</th><th>Format</th><th>Idea</th><th>Status</th><th>Cost</th></tr></thead>
+            <tbody>{q.data.items.map((r: any) => (
+              <tr key={r.id}><td className="whitespace-nowrap text-xs">{fmtIst(r.post.scheduledAt)}</td><td className="text-xs">{FORMAT_LABEL[r.format]}</td><td className="text-sm">{r.idea}</td>
+                <td><Badge className={(PLAN_STATUS[r.status] ?? ["", "bg-slate-100"])[1]}>{(PLAN_STATUS[r.status] ?? [r.status])[0]}</Badge></td><td className="text-xs">{fmtUsd(r.costUsd || r.estimateUsd)}</td></tr>
+            ))}</tbody></table>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+// ───────────────────────── Monthly plan ─────────────────────────
+
+const PLAN_STATUS: Record<string, [string, string]> = {
+  proposed: ["Waiting for your approval", "bg-amber-100 text-amber-900"], approved: ["Approved · made on its day", "bg-sky-100 text-sky-800"],
+  running: ["Being made", "bg-violet-100 text-violet-800"], ready: ["Made", "bg-emerald-100 text-emerald-800"], failed: ["Failed", "bg-red-100 text-red-800"], cancelled: ["Removed / skipped", "bg-slate-100 text-slate-500"],
+};
+
+export function ProPlan() {
+  return <Gate><PlanInner /></Gate>;
+}
+
+function PlanInner() {
+  const [params, setParams] = useSearchParams();
+  const now = new Date();
+  const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const month = params.get("month") ?? thisMonth;
+  const q = useApi<any>(`/api/pro/plan?month=${month}`);
+  const { can } = useAuth();
+  const { busy, run } = useAction();
+  const [edit, setEdit] = useState<{ jobId: string; idea: string } | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const shift = (d: number) => { const [y, m] = month.split("-").map(Number); const t = new Date(y, m - 1 + d, 1); setParams({ month: `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}` }); };
+  if (q.error) return <ErrorBox error={q.error} />;
+  if (!q.data) return <Loading />;
+  const d = q.data;
+  const monthName = new Date(`${month}-01T12:00:00`).toLocaleString("en-IN", { month: "long", year: "numeric" });
+  return (
+    <div className="space-y-4">
+      <PageHeader title={`Monthly Pro plan: ${monthName}`} subtitle="Check the expected output of each automatic Pro post. Nothing is generated or paid for until you approve; approved posts are made on their day and posted automatically (anything a check flags comes to the Approval Queue instead)."
+        actions={<div className="flex gap-1"><button className="btn-secondary px-2" aria-label="Previous month" onClick={() => shift(-1)}><ChevronLeft className="size-4" /></button><button className="btn-secondary px-2" aria-label="Next month" onClick={() => shift(1)}><ChevronRight className="size-4" /></button></div>} />
+      <Card>
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <span><strong>{d.items.filter((i: any) => i.postStatus !== "CANCELLED").length}</strong> posts</span>
+          <span>Estimated <strong>{fmtUsd(d.usd)}</strong> of the {fmtUsd(d.budgetUsd)} monthly budget</span>
+          {d.proposed > 0 && <Badge className="bg-amber-100 text-amber-900">{d.proposed} waiting for approval</Badge>}
+          <div className="ml-auto flex gap-2">
+            {!d.items.length && d.enabled && can("settings:edit") && <button className="btn-secondary" disabled={busy} onClick={() => run(async () => { await api.post("/api/pro/plan/propose", { month }); q.reload(); }, "Plan proposed")}><Sparkles className="size-4" /> Propose a plan for this month</button>}
+            {d.proposed > 0 && can("content:approve") && <button className="btn-primary" disabled={busy} data-testid="plan-approve" onClick={() => run(async () => { if (!window.confirm(`Approve ${d.proposed} Pro post(s), about ${fmtUsd(d.usd)}? They will be generated on their day and posted automatically.`)) return; await api.post("/api/pro/plan/approve", { month }); q.reload(); }, "Plan approved")}><Check className="size-4" /> Approve plan</button>}
+          </div>
+        </div>
+        {!d.enabled && <p className="mt-2 text-sm text-slate-600">Automatic Pro posts are off. Switch them on in <Link className="underline" to="/pro/settings">Pro settings</Link>.</p>}
+      </Card>
+      {!d.items.length ? <Card><Empty>No Pro posts planned for {monthName}.</Empty></Card> : d.items.map((it: any) => {
+        const [label, cls] = PLAN_STATUS[it.status] ?? [it.status, "bg-slate-100"];
+        const e = it.expected;
+        const changeable = ["proposed", "approved"].includes(it.status) && it.postStatus !== "CANCELLED";
+        return (
+          <Card key={it.jobId} title={<span className="flex flex-wrap items-center gap-2"><span className="text-sm text-slate-500">{fmtIst(it.at, { weekday: "short", day: "2-digit", month: "short", hour: "numeric", minute: "2-digit" })}</span> {FORMAT_LABEL[it.format]} <Badge className={cls}>{label}</Badge></span>}
+            actions={<span className="text-xs text-slate-500">{fmtUsd(it.costUsd || it.estimateUsd)}</span>}>
+            <div className="space-y-2 text-sm">
+              <div><span className="label">Idea</span>{it.idea}</div>
+              {e && <>
+                <div><span className="label">Hook</span><strong>{e.hook}</strong></div>
+                <button className="text-xs underline" onClick={() => setOpen(open === it.jobId ? null : it.jobId)}>{open === it.jobId ? "Hide" : "Show"} scenes and captions</button>
+                {open === it.jobId && (
+                  <div className="space-y-3 rounded-lg bg-slate-50 p-3">
+                    {e.style && <p className="text-xs"><strong>Look:</strong> {e.style}</p>}
+                    <ol className="space-y-2">{e.scenes.map((sc: any, k: number) => (
+                      <li key={k} className="rounded-md bg-white p-2 text-xs">
+                        <div className="font-semibold">{it.format.endsWith("_reel") ? `Scene ${k + 1}${sc.seconds ? ` · ${sc.seconds}s` : ""}` : `Slide ${k + 1}`}{sc.headline ? `: “${sc.headline}”` : ""}</div>
+                        {sc.subtext && <div className="text-slate-600">{sc.subtext}</div>}
+                        <div className="text-slate-600"><strong>Picture:</strong> {sc.picture}</div>
+                        {(sc.camera || sc.lighting || sc.motion) && <div className="text-slate-500">{[sc.camera, sc.lighting, sc.motion].filter(Boolean).join(" · ")}</div>}
+                        {sc.narration && <div><strong>Voice:</strong> “{sc.narration}”</div>}
+                      </li>
+                    ))}</ol>
+                    <div className="grid gap-2 md:grid-cols-2">
+                      <div><span className="label">Instagram caption</span><p className="whitespace-pre-line text-xs">{e.instagramCaption}</p><p className="mt-1 text-xs text-sky-700">{e.hashtags.map((h: string) => `#${h.replace(/^#/, "")}`).join(" ")}</p></div>
+                      <div><span className="label">Facebook caption</span><p className="whitespace-pre-line text-xs">{e.facebookCaption}</p></div>
+                    </div>
+                    {e.firstComment && <p className="text-xs"><strong>First comment:</strong> {e.firstComment}</p>}
+                  </div>
+                )}
+              </>}
+              {it.error && <p className="text-xs text-red-700">{it.error}</p>}
+              {changeable && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {it.status === "proposed" && can("content:approve") && <button className="btn-secondary px-2 py-1 text-xs" disabled={busy} onClick={() => run(async () => { await api.post("/api/pro/plan/approve", { month, jobIds: [it.jobId] }); q.reload(); }, "Approved")}><Check className="size-3.5" /> Approve this one</button>}
+                  {can("content:edit") && <button className="btn-ghost px-2 py-1 text-xs" onClick={() => setEdit({ jobId: it.jobId, idea: it.idea })}><RotateCcw className="size-3.5" /> Change idea</button>}
+                  {can("content:edit") && <button className="btn-ghost px-2 py-1 text-xs text-red-700" disabled={busy} onClick={() => run(async () => { if (!window.confirm("Remove this post from the plan?")) return; await api.del(`/api/pro/plan/items/${it.jobId}`); q.reload(); }, "Removed")}><XCircle className="size-3.5" /> Remove</button>}
+                  {it.postStatus !== "DRAFT" && <Link className="btn-ghost px-2 py-1 text-xs" to={`/pro?job=${it.jobId}`}>Open</Link>}
+                </div>
+              )}
+              {!changeable && it.status !== "cancelled" && <Link className="text-xs underline" to={`/pro?job=${it.jobId}`}>Open the result</Link>}
+            </div>
+          </Card>
+        );
+      })}
+      <Modal open={!!edit} onClose={() => setEdit(null)} title="Change the idea"
+        footer={<><button className="btn-secondary" onClick={() => setEdit(null)}>Cancel</button><button className="btn-primary" disabled={busy || !edit || edit.idea.trim().length < 5} onClick={() => run(async () => { await api.post(`/api/pro/plan/items/${edit!.jobId}/redo`, { idea: edit!.idea }); setEdit(null); q.reload(); }, "New expected output written; approve it again")}>Rewrite</button></>}>
+        {edit && <Field label="Idea" hint="The scenes and captions are rewritten (free text AI only). The item then needs approval again."><textarea className="input min-h-24" value={edit.idea} onChange={(e) => setEdit({ ...edit, idea: e.target.value })} /></Field>}
+      </Modal>
     </div>
   );
 }

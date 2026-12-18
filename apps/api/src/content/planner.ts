@@ -73,7 +73,8 @@ export async function planAhead(days?: number, from = new Date()): Promise<{ cre
     const day = toIst(from).startOf("day").plus({ days: i });
     const dateIso = day.toISODate()!;
     const festival = festivals.find((f) => toIst(f.startsAt).toISODate() === dateIso);
-    let festivalUsed = false;
+    // Already greeted on an earlier run (re-planning must not add a second greeting for the same festival).
+    let festivalUsed = !!festival && !!(await prisma.calendarSlot.findFirst({ where: { occasion: festival.name, slotAt: { gte: day.toUTC().toJSDate(), lt: day.plus({ days: 1 }).toUTC().toJSDate() } } }));
     const applicable = rules.filter((r) => ruleApplies(r, day));
 
     for (const rule of applicable) {

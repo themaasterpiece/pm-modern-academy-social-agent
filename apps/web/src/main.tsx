@@ -27,7 +27,7 @@ import { Settings } from "./pages/Settings";
 import { Users } from "./pages/Users";
 import { Upload } from "./pages/Upload";
 import { Mobile } from "./pages/Mobile";
-import { ProAccess, ProJobs, ProProviders, ProSettings, ProStudio } from "./pages/Pro";
+import { ProAccess, ProPlan, ProJobs, ProProviders, ProSettings, ProStudio } from "./pages/Pro";
 
 function Protected({ children, staffOk = false, keepPath = false }: { children: ReactNode; staffOk?: boolean; keepPath?: boolean }) {
   const { me, loading } = useAuth();
@@ -73,6 +73,7 @@ const orgRouter = () => createBrowserRouter([
       { path: "settings/health", element: <Settings /> },
       { path: "users", element: <Users /> },
       { path: "pro", element: <ProStudio /> },
+      { path: "pro/plan", element: <ProPlan /> },
       { path: "pro/jobs", element: <ProJobs /> },
       { path: "pro/providers", element: <ProProviders /> },
       { path: "pro/settings", element: <ProSettings /> },

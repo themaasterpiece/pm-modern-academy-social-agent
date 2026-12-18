@@ -39,6 +39,7 @@ export function uniqueNav<T extends { to: string }>(items: readonly T[]): T[] {
 
 const PRO_NAV = [
   { to: "/pro", label: "Create", icon: Clapperboard, end: true },
+  { to: "/pro/plan", label: "Monthly plan", icon: CalendarDays },
   { to: "/pro/jobs", label: "Jobs & renders", icon: ListVideo },
   { to: "/pro/providers", label: "Pro providers & costs", icon: Coins },
   { to: "/pro/settings", label: "Pro settings", icon: SlidersHorizontal },

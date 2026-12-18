@@ -48,11 +48,31 @@ export interface ProSettings {
   musicVolume: number;
   /** Editors/viewers the owner allowed to use Pro Studio (owners and admins always can). */
   allowedUserIds: string[];
+  /** Automatic Pro posts: planned into the calendar every few days within a monthly budget. */
+  autoPlan: AutoPlan;
 }
+
+export interface AutoPlan {
+  enabled: boolean;
+  postsPerMonth: number;
+  /** USD for automatic Pro posts per calendar month (estimates while planning, real spend when starting). */
+  monthlyBudgetUsd: number;
+  /** Days between Pro posts; alternates through the list (3, 4, 3, 4 …). */
+  gapDays: number[];
+  /** Time of day in IST, inside posting hours. */
+  time: string;
+  channels: ("FACEBOOK" | "INSTAGRAM")[];
+  formats: ProFormat[];
+}
+
+export const DEFAULT_AUTOPLAN: AutoPlan = {
+  enabled: false, postsPerMonth: 6, monthlyBudgetUsd: 10, gapDays: [3, 4], time: "17:30", channels: ["FACEBOOK", "INSTAGRAM"],
+  formats: ["photo_carousel_reel", "carousel", "cinematic_reel", "photo_post", "animated_reel", "avatar_reel"],
+};
 
 export const DEFAULT_PRO: ProSettings = {
   models: DEFAULT_MODELS, prices: DEFAULT_PRICES, presenterMediaId: null, presenterConsent: false, presenterName: "",
-  voiceEn: "en-IN-NeerjaNeural", voiceHi: "hi-IN-SwaraNeural", subtitles: true, watermark: true, musicVolume: 0.18, allowedUserIds: [],
+  voiceEn: "en-IN-NeerjaNeural", voiceHi: "hi-IN-SwaraNeural", subtitles: true, watermark: true, musicVolume: 0.18, allowedUserIds: [], autoPlan: DEFAULT_AUTOPLAN,
 };
 
 const key = () => `pro:${currentOrgId()}`;
@@ -60,12 +80,12 @@ const key = () => `pro:${currentOrgId()}`;
 export async function getProSettings(): Promise<ProSettings> {
   const row = await prisma.systemSetting.findUnique({ where: { key: key() } });
   const v = (row?.value as Partial<ProSettings> | undefined) ?? {};
-  return { ...DEFAULT_PRO, ...v, models: { ...DEFAULT_MODELS, ...(v.models ?? {}) }, prices: { ...DEFAULT_PRICES, ...(v.prices ?? {}) } };
+  return { ...DEFAULT_PRO, ...v, models: { ...DEFAULT_MODELS, ...(v.models ?? {}) }, prices: { ...DEFAULT_PRICES, ...(v.prices ?? {}) }, autoPlan: { ...DEFAULT_AUTOPLAN, ...(v.autoPlan ?? {}) } };
 }
 
 export async function updateProSettings(patch: Partial<ProSettings>, userId?: string): Promise<ProSettings> {
   const cur = await getProSettings();
-  const next = { ...cur, ...patch, models: { ...cur.models, ...(patch.models ?? {}) }, prices: { ...cur.prices, ...(patch.prices ?? {}) } };
+  const next = { ...cur, ...patch, models: { ...cur.models, ...(patch.models ?? {}) }, prices: { ...cur.prices, ...(patch.prices ?? {}) }, autoPlan: { ...cur.autoPlan, ...(patch.autoPlan ?? {}) } };
   await prisma.systemSetting.upsert({ where: { key: key() }, create: { key: key(), value: next as object, updatedBy: userId }, update: { value: next as object, updatedBy: userId } });
   return next;
 }
